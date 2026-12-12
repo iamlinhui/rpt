@@ -198,6 +198,31 @@ jobs:
           name: desktop-macos-${{ matrix.arch }}
           path: rpt-desktop-go/build/bin/rpt-desktop-macos-${{ matrix.arch }}.dmg
 
+  # ============== OpenWrt IPK ==============
+  build-openwrt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Build OpenWrt IPKs
+        run: python3 openwrt-pkg/build.py --all --version "${{ github.event.inputs.version }}-1"
+
+      - name: Upload OpenWrt IPKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-ipks
+          path: openwrt-pkg/out/*.ipk
+
   # ============== Create Release ==============
   release:
     needs:
@@ -206,6 +231,7 @@ jobs:
       - build-desktop-windows
       - build-desktop-linux
       - build-desktop-macos
+      - build-openwrt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -236,6 +262,9 @@ jobs:
           cp artifacts/desktop-linux/* release/rpt-desktop-${VERSION}-linux
           cp artifacts/desktop-macos-amd64/* release/rpt-desktop-${VERSION}-macos-amd64.dmg
           cp artifacts/desktop-macos-arm64/* release/rpt-desktop-${VERSION}-macos-arm64.dmg
+
+          # OpenWrt IPKs
+          cp artifacts/openwrt-ipks/*.ipk release/
 
           ls -lh release/
 

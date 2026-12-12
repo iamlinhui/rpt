@@ -1,0 +1,178 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "RPT"
+msgstr "RPT 内网穿透"
+
+msgid "Settings"
+msgstr "基本设置"
+
+msgid "Certificates"
+msgstr "客户端证书"
+
+msgid "Log"
+msgstr "运行日志"
+
+msgid "RUNNING"
+msgstr "运行中"
+
+msgid "NOT RUNNING"
+msgstr "未运行"
+
+msgid "Service Status"
+msgstr "服务状态"
+
+msgid "RPT Client"
+msgstr "RPT 客户端"
+
+msgid "Start"
+msgstr "启动"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Service action failed: %s"
+msgstr "服务操作失败：%s"
+
+msgid "Unable to execute service command: %s"
+msgstr "无法执行服务命令：%s"
+
+msgid "Configure the RPT reverse proxy client, server connection, and proxy tunnels."
+msgstr "配置 RPT 内网穿透客户端、服务端连接参数与代理隧道。"
+
+msgid "Server Settings"
+msgstr "服务端设置"
+
+msgid "General Settings"
+msgstr "常规设置"
+
+msgid "Advanced Settings"
+msgstr "高级设置"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Server Address"
+msgstr "服务端地址"
+
+msgid "Server Port"
+msgstr "服务端端口"
+
+msgid "Client Key"
+msgstr "客户端密钥 (ClientKey)"
+
+msgid "Client key issued by the server"
+msgstr "服务端为该客户端签发的 ClientKey"
+
+msgid "Tunnel Connections"
+msgstr "隧道连接数"
+
+msgid "High Watermark (bytes)"
+msgstr "高水位线（字节）"
+
+msgid "Low Watermark (bytes)"
+msgstr "低水位线（字节）"
+
+msgid "Capacity Warning (bytes)"
+msgstr "告警容量线（字节）"
+
+msgid "Hard Buffer Limit (bytes)"
+msgstr "硬缓冲区上限（字节）"
+
+msgid "0 uses 8x capacity."
+msgstr "0 表示默认为告警容量线的 8 倍。"
+
+msgid "Proxy Tunnels"
+msgstr "代理隧道"
+
+msgid "Each tunnel forwards traffic from the server to a local service or provides a SOCKS5 proxy."
+msgstr "每条隧道将服务端流量转发至本地服务，或提供 SOCKS5 代理。"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "Local IP"
+msgstr "本地 IP"
+
+msgid "Local Port"
+msgstr "本地端口"
+
+msgid "Remote Port"
+msgstr "远端端口"
+
+msgid "Domain"
+msgstr "域名"
+
+msgid "Token"
+msgstr "Token"
+
+msgid "Description"
+msgstr "备注"
+
+msgid "Optional note"
+msgstr "可选说明"
+
+msgid "CA Certificate"
+msgstr "CA 根证书"
+
+msgid "Client Certificate"
+msgstr "客户端证书"
+
+msgid "Client Private Key"
+msgstr "客户端私钥"
+
+msgid "Not found"
+msgstr "未找到"
+
+msgid "bytes"
+msgstr "字节"
+
+msgid "Configured (%s)"
+msgstr "已配置 (%s)"
+
+msgid "Not configured"
+msgstr "未配置"
+
+msgid "Load from file..."
+msgstr "从文件加载..."
+
+msgid "Client Certificates"
+msgstr "客户端证书（SSL 双向认证）"
+
+msgid "Paste PEM certificate/key contents or load them from local files. Leaving a field empty preserves the existing file."
+msgstr "粘贴 PEM 格式的证书或私钥内容，或从本地文件导入。留空则会保留设备上现有的文件。"
+
+msgid "Saved"
+msgstr "已保存"
+
+msgid "No non-empty certificate contents to save."
+msgstr "没有需要保存的非空证书内容。"
+
+msgid "Certificates saved."
+msgstr "证书已保存。"
+
+msgid "Failed to save certificates: %s"
+msgstr "保存证书失败：%s"
+
+msgid "Saved certificates, but service restart returned error: %s"
+msgstr "证书已保存，但重启服务返回错误：%s"
+
+msgid "Certificates applied and RPT service restarted."
+msgstr "证书已应用并重启 RPT 服务。"
+
+msgid "No log entries found for rpt-client."
+msgstr "暂未找到 rpt-client 相关日志。"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "RPT Log"
+msgstr "RPT 运行日志"
+
+msgid "Auto-refresh (5s)"
+msgstr "自动刷新（5秒）"

@@ -1,0 +1,4 @@
+/etc/config/rpt
+/etc/rpt/ca.crt
+/etc/rpt/client.crt
+/etc/rpt/pkcs8_client.key

@@ -1,0 +1,13 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+chmod 0755 /usr/bin/rpt-client-go 2>/dev/null
+chmod 0755 /usr/lib/rpt/gen-config.sh 2>/dev/null
+chmod 0755 /etc/init.d/rpt-client 2>/dev/null
+mkdir -p /etc/rpt
+chmod 0600 /etc/rpt/pkcs8_client.key 2>/dev/null
+
+/usr/lib/rpt/gen-config.sh 2>/dev/null
+/etc/init.d/rpt-client enable 2>/dev/null
+/etc/init.d/rpt-client start 2>/dev/null
+exit 0

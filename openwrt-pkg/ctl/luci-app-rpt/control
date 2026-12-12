@@ -1,0 +1,9 @@
+Package: luci-app-rpt
+Version: 2.8.3-1
+Architecture: all
+Maintainer: RPT
+Section: luci
+Priority: optional
+Depends: luci-base, rpt-client-go
+Description: LuCI web interface for the RPT client.
+ Configure server connection, client certificates, proxy tunnels and inspect logs.

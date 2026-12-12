@@ -1,0 +1,26 @@
+{
+	"luci-app-rpt": {
+		"description": "Grant UCI, service and certificate access for luci-app-rpt",
+		"read": {
+			"ubus": {
+				"service": [ "list" ]
+			},
+			"file": {
+				"/etc/rpt/ca.crt": [ "read", "stat" ],
+				"/etc/rpt/client.crt": [ "read", "stat" ],
+				"/etc/rpt/pkcs8_client.key": [ "read", "stat" ],
+				"/sbin/logread": [ "exec" ]
+			},
+			"uci": [ "rpt" ]
+		},
+		"write": {
+			"file": {
+				"/etc/init.d/rpt-client": [ "exec" ],
+				"/etc/rpt/ca.crt": [ "write" ],
+				"/etc/rpt/client.crt": [ "write" ],
+				"/etc/rpt/pkcs8_client.key": [ "write" ]
+			},
+			"uci": [ "rpt" ]
+		}
+	}
+}

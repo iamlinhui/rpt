@@ -1,0 +1,18 @@
+config rpt 'main'
+	option enabled '0'
+	option server_ip ''
+	option server_port '6167'
+	option client_key ''
+	option tunnel_count '4'
+	option high_water '262144'
+	option low_water '65536'
+	option capacity '4194304'
+	option buffer_limit '0'
+
+config tunnel
+	option enabled '1'
+	option proxy_type 'TCP'
+	option local_ip '127.0.0.1'
+	option local_port '22'
+	option remote_port '6022'
+	option description 'Router SSH'

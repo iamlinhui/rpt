@@ -1,0 +1,14 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+uci -q batch <<-EOF >/dev/null
+	delete ucitrack.@rpt[-1]
+	add ucitrack rpt
+	set ucitrack.@rpt[-1].init=rpt-client
+	commit ucitrack
+EOF
+
+rm -f /tmp/luci-indexcache* 2>/dev/null
+rm -rf /tmp/luci-modulecache 2>/dev/null
+/etc/init.d/rpcd reload 2>/dev/null
+exit 0

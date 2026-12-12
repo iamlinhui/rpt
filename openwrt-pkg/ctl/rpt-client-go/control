@@ -1,0 +1,9 @@
+Package: rpt-client-go
+Version: 2.8.3-1
+Architecture: aarch64_generic
+Maintainer: RPT
+Section: net
+Priority: optional
+Depends:
+Description: RPT (Reverse Proxy Tool) Go client - reverse proxy / intranet penetration.
+ Provides the rpt-client-go binary, a procd init script and a UCI-to-YAML config generator.

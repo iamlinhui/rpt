@@ -1,0 +1,6 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+/etc/init.d/rpt-client stop 2>/dev/null
+/etc/init.d/rpt-client disable 2>/dev/null
+exit 0
