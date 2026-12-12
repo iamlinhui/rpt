@@ -6,14 +6,12 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.*;
-import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.EmptyArrays;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -76,14 +74,10 @@ public final class FullHttpHelper {
             }
             return;
         }
-        List<Object> encoded = new ArrayList<>();
+        List<ByteBuf> encoded;
         try {
-            new HttpEncoder.ResponseEncoder().encode(ctx, response, encoded);
+            encoded = HttpEncoder.encodeResponse(ctx, response);
         } catch (Exception e) {
-            ReferenceCountUtil.release(response);
-            for (Object obj : encoded) {
-                ReferenceCountUtil.release(obj);
-            }
             ctx.close();
             return;
         }

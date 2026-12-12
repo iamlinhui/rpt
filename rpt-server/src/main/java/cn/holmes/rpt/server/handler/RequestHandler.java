@@ -110,6 +110,7 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
         if (msg instanceof HttpRequest) {
             HttpRequest req = (HttpRequest) msg;
             if (req.decoderResult().isFailure()) {
+                logger.debug("[http] failed to decode request, remote={}: {}", ctx.channel().remoteAddress(), req.decoderResult().cause());
                 ReferenceCountUtil.release(req);
                 ctx.close();
                 return;
@@ -192,11 +193,7 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
     }
 
     private void encodeAndDispatch(ChannelHandlerContext ctx, Object httpObj) throws Exception {
-        List<Object> encoded = new ArrayList<>();
-        requestEncoder.encode(ctx, httpObj, encoded);
-        for (Object obj : encoded) {
-            session.send(ctx, (ByteBuf) obj);
-        }
+        requestEncoder.encode(ctx, httpObj, buf -> session.send(ctx, buf));
     }
 
     private void completeUpgrade(ChannelHandlerContext ctx) {
