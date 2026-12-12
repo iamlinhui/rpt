@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 2.8.2)'
+        description: 'Release version (e.g. 2.8.3)'
         required: true
 
 permissions:

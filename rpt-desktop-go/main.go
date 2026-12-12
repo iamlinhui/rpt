@@ -44,7 +44,7 @@ var pngData []byte
 
 const (
 	appTitle   = "Reverse Proxy Tool"
-	appVersion = "2.8.2"
+	appVersion = "2.8.3"
 )
 
 func main() {
