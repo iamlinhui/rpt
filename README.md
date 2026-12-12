@@ -95,16 +95,16 @@ sequenceDiagram
 |------|------|
 | 🔌 **TCP 代理** | 支持任何 TCP 上层协议：RDP远程桌面、SSH、FTP、数据库连接等 |
 | 📡 **UDP 代理** | 支持任何 UDP 上层协议：DNS转发、游戏服务器代理等 |
-| 🌐 **HTTP 端口复用** | 多个客户端共用服务端 HTTP 端口，通过域名区分路由 |
-| 🧦 **SOCKS5 动态代理** | 标准 SOCKS5 协议代理，目标地址由客户端按连接动态指定，支持账密认证 |
-| 🔒 **SSL 双向认证** | 客户端与服务端双向 SSL 验证，数据加密传输 |
+| 🌐 **HTTP 端口复用** | 多个客户端共用服务端 HTTP 端口，常驻流式解码（无 8MB 请求体限制），支持 Keep-Alive 跨域名复用与独立鉴权，后端失败/超时返回 `502`/`504` |
+| 🧦 **SOCKS5 动态代理** | 标准 SOCKS5 协议代理，目标地址由客户端按连接动态指定，等待客户端建连 ACK 后再延迟应答 `SUCCESS`，支持账密认证 |
+| 🔒 **SSL 双向认证** | 客户端与服务端双向 SSL 验证，数据加密传输，支持外部文件系统路径加载与 Go 端 CA 证书链校验 |
 | 🌍 **IP 地域过滤** | 基于 MaxMind GeoIP 数据库限制访问来源国家 |
 | 🔑 **Token 授权** | 每个客户端独立密钥，可限制端口绑定范围 |
 | ⬆️ **协议升级** | HTTP 请求支持升级为 WebSocket、HTTP/2 |
-| 📊 **Dashboard** | 内置 Web 管理面板，实时监控在线客户端、流量统计、流速监控 |
-| ⚡ **零拷贝传输** | 基于 Netty ByteBuf retainedSlice 全链路零拷贝，堆外内存直接转发 |
-| 🔀 **多路复用 + 通道级背压** | k 条逻辑通道复用 n 条 TLS 隧道，per-channel 水位线缓冲区防止慢通道队头阻塞 |
-| 🔄 **断线自动重连** | 客户端指数退避自动重连 + 心跳保活，网络波动后自动恢复隧道 |
+| 📊 **Dashboard** | 内置零依赖 Web 管理面板，支持全服/客户端/规则三层指标、2 分钟吞吐趋势图、共享隧道负载与健康监控 |
+| ⚡ **零拷贝 + Native Epoll** | 基于 Netty ByteBuf 全链路零拷贝转发；Linux 存在 Epoll 依赖时自动启用，否则回退 NIO |
+| 🔀 **多路复用 + 通道级背压** | k 条逻辑通道复用 n 条 TLS 隧道（最少负载选路），per-channel 水位线缓冲区防止慢通道队头阻塞 |
+| 🔄 **断线自动重连** | 客户端指数退避重连（致命认证拒绝自动停止）+ 同 `clientKey` 闪断重连安全踢旧，快速恢复隧道 |
 | 🖥️ **桌面客户端** | 提供 GUI 桌面客户端，开箱即用 |
 | 🐳 **Docker 部署** | 提供 Docker 镜像，一键启动 |
 | 🐹 **Go 客户端** | 轻量级 Go 实现，无需 JVM 环境 |
@@ -268,7 +268,9 @@ lowWater: 65536         # 低水位（字节），默认 64KB
 capacity: 4194304       # 告警线（字节），默认 4MB，超过只告警不丢数据
 bufferLimit: 0          # 绝对上限（字节），默认 0 = capacity × 8
 
-# UDP虚拟会话空闲超时（秒，可选，默认300）
+# TCP / UDP 超时与配额（可选，以下为默认值）
+tcpIdleTimeout: 600
+tcpConnectTimeout: 10
 udpSessionTimeout: 300
 udpConnectTimeout: 10
 udpMaxSessionsPerPort: 1024
@@ -294,9 +296,9 @@ token:
 |------|------|--------|------|
 | `serverIp` | String | `0.0.0.0` | 服务端绑定的IP地址 |
 | `serverPort` | int | `6167` | 服务端与客户端通讯端口 |
-| `serverCaPath` | String | `ca.crt` | 服务端CA证书路径 |
-| `serverCertPath` | String | `server.crt` | 服务端证书路径 |
-| `serverKeyPath` | String | `pkcs8_server.key` | 服务端私钥路径 |
+| `serverCaPath` | String | `ca.crt` | 服务端CA证书路径（优先按文件系统路径加载，回退 classpath） |
+| `serverCertPath` | String | `server.crt` | 服务端证书路径（优先按文件系统路径加载，回退 classpath） |
+| `serverKeyPath` | String | `pkcs8_server.key` | 服务端私钥路径（优先按文件系统路径加载，回退 classpath） |
 | `httpPort` | int | `0` | HTTP重定向端口，为0不开启 |
 | `ipFilterCountry` | String | 空 | 允许访问的国家ISO码(逗号分隔,如 `CN,HK`)，留空=关闭国家过滤 |
 | `dashboardPort` | int | `0` | Dashboard管理面板端口，为0不开启 |
@@ -306,6 +308,8 @@ token:
 | `lowWater` | long | `65536` | 通道级背压低水位（字节），排空到此值发 RESUME |
 | `capacity` | long | `4194304` | 单通道积压告警线（字节）：PAUSE 生效前的在途突发可能越过该值，只告警不丢数据 |
 | `bufferLimit` | long | `0` | 单通道积压绝对上限（字节），`0` 表示取 `capacity × 8`；超过说明对端未遵守背压，以 RST 放弃该通道 |
+| `tcpIdleTimeout` | long | `600` | 纯 TCP / SOCKS5 转发通道空闲断开超时（秒） |
+| `tcpConnectTimeout` | long | `10` | TCP / HTTP / SOCKS5 等待客户端建连 ACK 超时（秒） |
 | `udpSessionTimeout` | long | `300` | UDP 虚拟会话空闲超时（秒），上下行都无数据报超过该值才回收会话。回收后客户端会换本地源端口，RDP-UDP 等面向连接的 UDP 协议会断流，不宜低于 70 |
 | `udpConnectTimeout` | long | `10` | UDP 待建立代理会话超时（秒） |
 | `udpMaxSessionsPerPort` | int | `1024` | 单个 UDP 端口允许的虚拟会话上限 |
@@ -390,9 +394,9 @@ config:
 |------|------|------|
 | `serverIp` | String | 服务端公网IP或域名 |
 | `serverPort` | int | 服务端通讯端口 |
-| `clientCaPath` | String | 客户端CA证书路径（默认 `ca.crt`） |
-| `clientCertPath` | String | 客户端证书路径（默认 `client.crt`） |
-| `clientKeyPath` | String | 客户端私钥路径（默认 `pkcs8_client.key`） |
+| `clientCaPath` | String | 客户端CA证书路径（默认 `ca.crt`，优先文件系统路径后回退 classpath） |
+| `clientCertPath` | String | 客户端证书路径（默认 `client.crt`，优先文件系统路径后回退 classpath） |
+| `clientKeyPath` | String | 客户端私钥路径（默认 `pkcs8_client.key`，优先文件系统路径后回退 classpath） |
 | `clientKey` | String | 客户端授权密钥 |
 | `tunnelCount` | int | 共享数据隧道数量（默认 `4`） |
 | `highWater` | long | 通道级背压高水位（字节，默认 `262144`），积压达此值发 PAUSE |
@@ -662,23 +666,18 @@ dashboardPassword: admin
 
 | 功能 | 说明 |
 |------|------|
-| **服务状态** | 运行时间、在线客户端数、历史连接数 |
-| **客户端列表** | 查看所有在线客户端的 ClientKey、远程地址、连接时间、代理端口 |
-| **流量统计** | 每个客户端的入站/出站总流量 |
-| **实时流速** | 基于 5 秒滑动窗口的入站/出站实时流速 |
-| **域名绑定** | 查看 HTTP 代理的域名路由和在线状态 |
-| **踢出客户端** | 一键断开指定客户端连接 |
-| **自动刷新** | 页面每 5 秒自动刷新数据 |
-| **响应式布局** | 支持 PC 和移动端访问 |
+| **全局概览 KPI** | 实时总吞吐速率与累计上下行流量、在线客户端/共享隧道/规则数、活跃与累计会话数、运行时长及健康计数（建连失败、背压触发、鉴权拒绝） |
+| **实时吞吐趋势图** | 零外部依赖的响应式 SVG 双向曲线图，展示最近 2 分钟（60 × 2 秒桶）全服实时速率趋势与悬停详情 |
+| **代理规则视图** | 按单条 `TCP` / `UDP` / `SOCKS5` / `HTTP` 规则展示实时流速、累计流量、活跃/累计会话与鉴权状态，支持协议筛选、关键字搜索与多维度排序 |
+| **在线客户端与隧道** | 查看 ClientKey、远程地址、在线时长、规则数、各共享隧道承载会话数与可写状态，支持一键断开指定客户端 |
+| **灵活刷新与零驻留** | 支持 `2s` / `5s` / `暂停` 刷新切换与手动刷新；客户端及规则明细仅在在线期间保留，断开立即清理保持内存恒定 |
 
 ### REST API
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/status` | 服务状态 |
-| GET | `/api/clients` | 在线客户端列表 |
+| GET | `/api/overview` | 统一监控快照（全服状态与健康计数、2 分钟吞吐趋势、代理规则列表、在线客户端与隧道明细） |
 | DELETE | `/api/clients/{id}` | 踢出指定客户端 |
-| GET | `/api/domains` | HTTP 域名绑定列表 |
 
 ---
 
@@ -746,10 +745,10 @@ openssl req -new -x509 -keyout ca.key -out ca.crt -days 36500
 
 ```bash
 # 服务端
-openssl genrsa -des3 -out server.key 1024
+openssl genrsa -des3 -out server.key 2048
 
 # 客户端
-openssl genrsa -des3 -out client.key 1024
+openssl genrsa -des3 -out client.key 2048
 ```
 
 #### 4. 生成 CSR
@@ -791,7 +790,7 @@ openssl pkcs8 -topk8 -in client.key -out pkcs8_client.key -nocrypt
 | **Server** | `ca.crt`、`server.crt`、`pkcs8_server.key` |
 | **Client** | `ca.crt`、`client.crt`、`pkcs8_client.key` |
 
-> ⚠️ Server 和 Client 使用同一个 `ca.crt`，即由同一 CA 签发。
+> ⚠️ Server 和 Client 使用同一个 `ca.crt`，即由同一 CA 签发。Java 端会优先按配置路径从文件系统加载证书，找不到时再回退 classpath；Go 端会通过 `ca.crt` 校验证书链与有效期。
 
 ---
 

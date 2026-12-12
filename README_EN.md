@@ -95,16 +95,16 @@ sequenceDiagram
 |---------|-------------|
 | 🔌 **TCP Proxy** | Supports any TCP upper-layer protocol: RDP remote desktop, SSH, FTP, database connections, etc. |
 | 📡 **UDP Proxy** | Supports any UDP upper-layer protocol: DNS forwarding, game server proxy, etc. |
-| 🌐 **HTTP Port Multiplexing** | Multiple clients share the server's HTTP port, routing by domain |
-| 🧦 **SOCKS5 Dynamic Proxy** | Standard SOCKS5 protocol proxy; target address is dynamically specified by the client per connection, with optional username/password auth |
-| 🔒 **Mutual SSL Authentication** | Two-way SSL verification between client and server, encrypted data transmission |
+| 🌐 **HTTP Port Multiplexing** | Multiple clients share the server's HTTP port with resident streaming decoding (no 8MB body limit), cross-domain Keep-Alive reuse & re-auth, and `502`/`504` on backend failure/timeout |
+| 🧦 **SOCKS5 Dynamic Proxy** | Standard SOCKS5 proxy where targets are dynamically specified per connection, replying `SUCCESS` only after client connect ACK, with optional username/password auth |
+| 🔒 **Mutual SSL Authentication** | Two-way SSL verification between client and server, filesystem-first cert loading, and server certificate chain verification against `ca.crt` in Go |
 | 🌍 **IP Region Filtering** | Restrict access source countries based on MaxMind GeoIP database |
 | 🔑 **Token Authorization** | Each client has an independent key; port binding range can be restricted |
 | ⬆️ **Protocol Upgrade** | HTTP requests support upgrade to WebSocket, HTTP/2 |
-| 📊 **Dashboard** | Built-in web management panel for real-time monitoring of online clients, traffic stats, and throughput |
-| ⚡ **Zero-Copy Transmission** | Full-link zero-copy based on Netty ByteBuf retainedSlice, direct off-heap memory forwarding |
-| 🔀 **Multiplexing + Per-Channel Backpressure** | k logical channels multiplexed over n TLS tunnels; per-channel water-mark buffers prevent head-of-line blocking. |
-| 🔄 **Auto Reconnect** | Client exponential backoff auto-reconnect + heartbeat keepalive; tunnel auto-recovers after network fluctuation |
+| 📊 **Dashboard** | Built-in zero-CDN web panel with global/client/rule metrics, 2-minute SVG throughput trend chart, shared tunnel load, and health counters |
+| ⚡ **Zero-Copy + Native Epoll** | Full-link zero-copy forwarding via Netty ByteBuf; auto-enables `netty-transport-native-epoll` on Linux when present, otherwise falls back to NIO |
+| 🔀 **Multiplexing + Per-Channel Backpressure** | k logical channels multiplexed over n TLS tunnels (least-loaded selection); per-channel watermark buffers prevent head-of-line blocking |
+| 🔄 **Auto Reconnect** | Exponential backoff reconnect (stops immediately on fatal auth rejection) + safe same-`clientKey` stale session preemption on fast reconnect |
 | 🖥️ **Desktop Client** | GUI desktop client, out of the box |
 | 🐳 **Docker Deployment** | Docker images provided, one-click start |
 | 🐹 **Go Client** | Lightweight Go implementation, no JVM required |
@@ -268,7 +268,9 @@ lowWater: 65536         # Low water mark (bytes), default 64KB
 capacity: 4194304       # Warning threshold (bytes), default 4MB; logs only, never drops data
 bufferLimit: 0          # Absolute limit (bytes), default 0 = capacity × 8
 
-# UDP virtual session idle timeout (seconds, optional, default 300)
+# TCP / UDP timeouts & quotas (optional, defaults shown)
+tcpIdleTimeout: 600
+tcpConnectTimeout: 10
 udpSessionTimeout: 300
 udpConnectTimeout: 10
 udpMaxSessionsPerPort: 1024
@@ -294,9 +296,9 @@ token:
 |-----------|------|---------|-------------|
 | `serverIp` | String | `0.0.0.0` | Server bind IP address |
 | `serverPort` | int | `6167` | Server-client communication port |
-| `serverCaPath` | String | `ca.crt` | Server CA certificate path |
-| `serverCertPath` | String | `server.crt` | Server certificate path |
-| `serverKeyPath` | String | `pkcs8_server.key` | Server private key path |
+| `serverCaPath` | String | `ca.crt` | Server CA certificate path (filesystem first, classpath fallback) |
+| `serverCertPath` | String | `server.crt` | Server certificate path (filesystem first, classpath fallback) |
+| `serverKeyPath` | String | `pkcs8_server.key` | Server private key path (filesystem first, classpath fallback) |
 | `httpPort` | int | `0` | HTTP redirect port; 0 disables it |
 | `ipFilterCountry` | String | empty | Allowed country ISO codes (comma-separated, e.g. `CN,HK`); empty = filter disabled |
 | `dashboardPort` | int | `0` | Dashboard management panel port; 0 disables it |
@@ -306,6 +308,8 @@ token:
 | `lowWater` | long | `65536` | Per-channel backpressure low water mark (bytes); sends RESUME when drained below |
 | `capacity` | long | `4194304` | Per-channel backlog warning threshold (bytes): in-flight bursts before PAUSE takes effect may exceed it; logs a warning, never drops data |
 | `bufferLimit` | long | `0` | Per-channel absolute backlog limit (bytes); `0` means `capacity × 8`. Exceeding it means the peer ignores backpressure; the channel is aborted with RST |
+| `tcpIdleTimeout` | long | `600` | Idle timeout for plain TCP / SOCKS5 proxy channels (seconds) |
+| `tcpConnectTimeout` | long | `10` | Connect ACK timeout for TCP / HTTP / SOCKS5 sessions (seconds) |
 | `udpSessionTimeout` | long | `300` | UDP virtual session idle timeout (seconds); a session is reclaimed only after no datagram in either direction for this long. After reclaiming, the client switches to a new local source port, which breaks connection-oriented UDP protocols such as RDP-UDP; keep it above 70 |
 | `udpConnectTimeout` | long | `10` | Timeout for UDP sessions waiting for proxy establishment (seconds) |
 | `udpMaxSessionsPerPort` | int | `1024` | Maximum virtual sessions per UDP port |
@@ -390,9 +394,9 @@ config:
 |-----------|------|-------------|
 | `serverIp` | String | Server public IP or domain |
 | `serverPort` | int | Server communication port |
-| `clientCaPath` | String | Client CA certificate path (default `ca.crt`) |
-| `clientCertPath` | String | Client certificate path (default `client.crt`) |
-| `clientKeyPath` | String | Client private key path (default `pkcs8_client.key`) |
+| `clientCaPath` | String | Client CA certificate path (default `ca.crt`, filesystem first then classpath) |
+| `clientCertPath` | String | Client certificate path (default `client.crt`, filesystem first then classpath) |
+| `clientKeyPath` | String | Client private key path (default `pkcs8_client.key`, filesystem first then classpath) |
 | `clientKey` | String | Client authorization key |
 | `tunnelCount` | int | Number of shared data tunnels (default `4`) |
 | `highWater` | long | Per-channel backpressure high water mark (bytes, default `262144`); sends PAUSE when reached |
@@ -662,23 +666,18 @@ After starting the server, visit `http://ServerIP:7476` and log in with the cred
 
 | Feature | Description |
 |---------|-------------|
-| **Service Status** | Uptime, online client count, historical connection count |
-| **Client List** | View all online clients' ClientKey, remote address, connection time, proxy ports |
-| **Traffic Stats** | Inbound/outbound total traffic per client |
-| **Real-time Throughput** | Inbound/outbound real-time throughput based on a 5-second sliding window |
-| **Domain Bindings** | View HTTP proxy domain routes and online status |
-| **Kick Client** | Disconnect a specific client with one click |
-| **Auto Refresh** | Page auto-refreshes every 5 seconds |
-| **Responsive Layout** | Supports both PC and mobile access |
+| **Global Overview KPIs** | Real-time global throughput & cumulative bytes, online client/tunnel/rule counts, active/total sessions, uptime, and health counters (connect failures, backpressure events, auth failures) |
+| **Throughput Trend Chart** | Zero-CDN responsive SVG chart displaying the last 2 minutes (60 × 2s buckets) of global inbound/outbound rates with hover tooltips |
+| **Proxy Rules View** | Per-rule (`TCP` / `UDP` / `SOCKS5` / `HTTP`) speed, total bytes, active/total sessions, and auth status with protocol filters, search, and multi-column sorting |
+| **Online Clients & Tunnels** | View ClientKey, remote address, uptime, rule count, per-tunnel active stream count & writability status, and one-click disconnect |
+| **Flexible Refresh & Bounded Memory** | Switch refresh interval (`2s` / `5s` / `Pause`) or refresh manually; online client and rule metrics are cleared on disconnect to keep memory bounded |
 
 ### REST API
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/status` | Service status |
-| GET | `/api/clients` | Online client list |
+| GET | `/api/overview` | Unified overview snapshot (server status & health counters, 2-minute history, proxy rules, online clients & tunnels) |
 | DELETE | `/api/clients/{id}` | Kick a specific client |
-| GET | `/api/domains` | HTTP domain binding list |
 
 ---
 
@@ -746,10 +745,10 @@ openssl req -new -x509 -keyout ca.key -out ca.crt -days 36500
 
 ```bash
 # Server
-openssl genrsa -des3 -out server.key 1024
+openssl genrsa -des3 -out server.key 2048
 
 # Client
-openssl genrsa -des3 -out client.key 1024
+openssl genrsa -des3 -out client.key 2048
 ```
 
 #### 4. Generate CSRs
@@ -791,7 +790,7 @@ openssl pkcs8 -topk8 -in client.key -out pkcs8_client.key -nocrypt
 | **Server** | `ca.crt`, `server.crt`, `pkcs8_server.key` |
 | **Client** | `ca.crt`, `client.crt`, `pkcs8_client.key` |
 
-> ⚠️ Server and Client use the same `ca.crt`, i.e. signed by the same CA.
+> ⚠️ Server and Client use the same `ca.crt`, i.e. signed by the same CA. Java checks filesystem paths first before falling back to classpath; Go verifies the server certificate chain and validity against `ca.crt`.
 
 ---
 
