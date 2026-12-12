@@ -133,11 +133,39 @@ func LoadTLSConfig(certFile, keyFile, caFile string) (*tls.Config, error) {
 		return nil, fmt.Errorf("read ca: %w", err)
 	}
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(caCert)
+	if !pool.AppendCertsFromPEM(caCert) {
+		return nil, fmt.Errorf("append ca cert: no valid certificates found")
+	}
 	return &tls.Config{
-		Certificates:       []tls.Certificate{cert},
-		RootCAs:            pool,
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      pool,
+		// Keep hostname verification disabled to match Java's endpointIdentificationAlgorithm(null)
+		// because bundled server certs do not carry SANs, while still verifying the CA chain and validity.
 		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return fmt.Errorf("verify peer certificate: no certificates presented")
+			}
+			certs := make([]*x509.Certificate, 0, len(rawCerts))
+			for i, raw := range rawCerts {
+				parsed, err := x509.ParseCertificate(raw)
+				if err != nil {
+					return fmt.Errorf("parse peer certificate[%d]: %w", i, err)
+				}
+				certs = append(certs, parsed)
+			}
+			intermediates := x509.NewCertPool()
+			for _, ic := range certs[1:] {
+				intermediates.AddCert(ic)
+			}
+			if _, err := certs[0].Verify(x509.VerifyOptions{
+				Roots:         pool,
+				Intermediates: intermediates,
+			}); err != nil {
+				return fmt.Errorf("verify peer certificate: %w", err)
+			}
+			return nil
+		},
 	}, nil
 }
 

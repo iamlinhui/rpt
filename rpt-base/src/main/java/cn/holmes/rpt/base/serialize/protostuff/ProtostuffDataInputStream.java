@@ -9,6 +9,7 @@ import io.protostuff.runtime.RuntimeSchema;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 
 public class ProtostuffDataInputStream implements ObjectInputStream {
 
@@ -21,11 +22,14 @@ public class ProtostuffDataInputStream implements ObjectInputStream {
     @SuppressWarnings({"unchecked", "rawtypes"})
     @Override
     public <T> T readObject(Class<T> clazzType) throws IOException, ClassNotFoundException {
+        if (clazzType == null) {
+            throw new IOException("Target class must not be null");
+        }
         int classNameLength = dis.readInt();
         int bytesLength = dis.readInt();
 
-        if (classNameLength < 0 || bytesLength < 0) {
-            throw new IOException();
+        if (classNameLength <= 0 || classNameLength > 256 || bytesLength < 0) {
+            throw new IOException("Invalid protostuff header");
         }
 
         byte[] classNameBytes = new byte[classNameLength];
@@ -34,17 +38,25 @@ public class ProtostuffDataInputStream implements ObjectInputStream {
         byte[] bytes = new byte[bytesLength];
         dis.readFully(bytes, 0, bytesLength);
 
-        String className = new String(classNameBytes);
-        Class clazz = Class.forName(className);
+        String className = new String(classNameBytes, StandardCharsets.UTF_8);
 
         Object result;
-        if (WrapperUtils.needWrapper(clazz)) {
+        if (WrapperUtils.needWrapper(clazzType)) {
+            if (!Wrapper.class.getName().equals(className)) {
+                throw new IOException("Unexpected class: " + className);
+            }
             Schema<Wrapper> schema = RuntimeSchema.getSchema(Wrapper.class);
             Wrapper wrapper = schema.newMessage();
             GraphIOUtil.mergeFrom(bytes, wrapper, schema);
             result = wrapper.getData();
+            if (result != null && !clazzType.isInstance(result)) {
+                throw new IOException("Unexpected wrapped type: " + result.getClass().getName());
+            }
         } else {
-            Schema schema = RuntimeSchema.getSchema(clazz);
+            if (!clazzType.getName().equals(className)) {
+                throw new IOException("Unexpected class: " + className);
+            }
+            Schema schema = RuntimeSchema.getSchema(clazzType);
             result = schema.newMessage();
             GraphIOUtil.mergeFrom(bytes, result, schema);
         }

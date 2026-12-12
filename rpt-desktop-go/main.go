@@ -128,7 +128,7 @@ func loadDesktopConfig() *DesktopConfig {
 
 func saveDesktopConfig(cfg *DesktopConfig) {
 	data, _ := yaml.Marshal(cfg)
-	if err := os.WriteFile(configFile, data, 0644); err != nil {
+	if err := os.WriteFile(configFile, data, 0600); err != nil {
 		log.Printf("failed to save config: %v", err)
 	}
 }
@@ -214,7 +214,12 @@ func (a *App) onTrayExit() {
 }
 
 func (a *App) GetConfig() *DesktopConfig {
-	return a.cfg
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cp := *a.cfg
+	cp.Config = make([]config.RemoteConfig, len(a.cfg.Config))
+	copy(cp.Config, a.cfg.Config)
+	return &cp
 }
 
 func (a *App) GetVersion() string {
@@ -229,6 +234,8 @@ func (a *App) SetWindowTheme(dark bool) {
 }
 
 func (a *App) SaveServerConfig(serverIp string, serverPort int, clientKey, certFile, keyFile, caFile string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.cfg.ServerIp = serverIp
 	a.cfg.ServerPort = serverPort
 	a.cfg.ClientKey = clientKey
@@ -249,22 +256,30 @@ func (a *App) AddProxyConfig(proxyType, localIp string, localPort, remotePort in
 	if rc.ProxyType != config.ProxySOCKS5 && rc.LocalIp == "" {
 		rc.LocalIp = "127.0.0.1"
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.cfg.Config = append(a.cfg.Config, rc)
 	saveDesktopConfig(a.cfg)
 	return ""
 }
 
 func (a *App) UpdateProxyConfig(index int, proxyType, localIp string, localPort, remotePort int, domain, token, description string) string {
-	if index < 0 || index >= len(a.cfg.Config) {
-		return "无效索引"
-	}
 	if err := validateProxyConfig(proxyType, localIp, localPort, remotePort, domain); err != "" {
 		return err
 	}
-	a.cfg.Config[index] = config.RemoteConfig{
+	rc := config.RemoteConfig{
 		ProxyType: config.ProxyType(proxyType), LocalIp: localIp, LocalPort: localPort,
 		RemotePort: remotePort, Domain: domain, Token: token, Description: description,
 	}
+	if rc.ProxyType != config.ProxySOCKS5 && rc.LocalIp == "" {
+		rc.LocalIp = "127.0.0.1"
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if index < 0 || index >= len(a.cfg.Config) {
+		return "无效索引"
+	}
+	a.cfg.Config[index] = rc
 	saveDesktopConfig(a.cfg)
 	return ""
 }
@@ -297,6 +312,8 @@ func validateProxyConfig(proxyType, localIp string, localPort, remotePort int, d
 }
 
 func (a *App) DeleteProxyConfig(index int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if index < 0 || index >= len(a.cfg.Config) {
 		return
 	}
@@ -364,17 +381,20 @@ func (a *App) Start() string {
 	if err != nil {
 		return "加载TLS配置失败: " + err.Error()
 	}
+	cfgCopy := make([]config.RemoteConfig, len(a.cfg.Config))
+	copy(cfgCopy, a.cfg.Config)
 	cc := &config.ClientConfig{
 		ServerIp: a.cfg.ServerIp, ServerPort: a.cfg.ServerPort,
-		ClientKey: a.cfg.ClientKey, Config: a.cfg.Config,
+		ClientKey: a.cfg.ClientKey, Config: cfgCopy,
 	}
 	c := client.New(cc, tlsConfig)
+	done := make(chan struct{})
 	a.client = c
 	a.running = true
-	a.done = make(chan struct{})
+	a.done = done
 	go func() {
-		defer close(a.done)
-		log.Printf("starting connection, server: %s:%d, clientKey: %s", a.cfg.ServerIp, a.cfg.ServerPort, a.cfg.ClientKey)
+		defer close(done)
+		log.Printf("starting connection, server: %s:%d, clientKey: %s", cc.ServerIp, cc.ServerPort, cc.ClientKey)
 		c.Run()
 		a.mu.Lock()
 		a.running = false

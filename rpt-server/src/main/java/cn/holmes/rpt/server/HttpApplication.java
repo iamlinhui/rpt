@@ -3,17 +3,17 @@ package cn.holmes.rpt.server;
 import cn.holmes.rpt.base.bootstrap.Application;
 import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.config.ServerConfig;
+import cn.holmes.rpt.base.utils.TransportFactory;
 import cn.holmes.rpt.server.handler.RequestHandler;
+import cn.holmes.rpt.server.utils.IpCountryFilter;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
-import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioServerSocketChannel;
-import io.netty.handler.codec.http.HttpObjectAggregator;
-import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.HttpRequestDecoder;
+import io.netty.handler.ipfilter.RuleBasedIpFilter;
 import io.netty.handler.timeout.IdleStateHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,17 +26,20 @@ public class HttpApplication extends Application<ServerBootstrap> {
     private static final Logger logger = LoggerFactory.getLogger(HttpApplication.class);
 
     private final ServerBootstrap httpBootstrap = new ServerBootstrap();
-    private final EventLoopGroup serverBossGroup = new NioEventLoopGroup();
-    private final EventLoopGroup serverWorkerGroup = new NioEventLoopGroup();
+    private final EventLoopGroup serverBossGroup = TransportFactory.newEventLoopGroup(1);
+    private final EventLoopGroup serverWorkerGroup = TransportFactory.newEventLoopGroup();
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
 
     @Override
     public Application<ServerBootstrap> build() throws IOException {
-        httpBootstrap.group(serverBossGroup, serverWorkerGroup).channel(NioServerSocketChannel.class).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
+        httpBootstrap.group(serverBossGroup, serverWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
 
             @Override
             public void initChannel(SocketChannel ch) throws Exception {
-                ch.pipeline().addLast(new HttpServerCodec());
-                ch.pipeline().addLast(new HttpObjectAggregator(8 * 1024 * 1024));
+                if (ConfigHolder.getServerConfig().ipFilterEnabled()) {
+                    ch.pipeline().addLast(ruleBasedIpFilter);
+                }
+                ch.pipeline().addLast(new HttpRequestDecoder());
                 ch.pipeline().addLast(new IdleStateHandler(0, 0, 600, TimeUnit.SECONDS));
                 ch.pipeline().addLast(new RequestHandler());
             }

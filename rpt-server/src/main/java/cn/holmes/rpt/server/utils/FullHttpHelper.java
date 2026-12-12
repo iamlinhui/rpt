@@ -1,15 +1,20 @@
 package cn.holmes.rpt.server.utils;
 
+import cn.holmes.rpt.server.coder.HttpEncoder;
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.*;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.EmptyArrays;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -54,18 +59,53 @@ public final class FullHttpHelper {
         return response;
     }
 
-    public static void writeKeepAlive(ChannelHandlerContext ctx, FullHttpRequest request, FullHttpResponse response) {
-        if (!HttpUtil.isKeepAlive(request)) {
-            ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
-        } else {
-            ctx.writeAndFlush(response);
+    public static void writeKeepAlive(ChannelHandlerContext ctx, HttpRequest request, FullHttpResponse response) {
+        writeKeepAlive(ctx, request, response, false);
+    }
+
+    public static void writeKeepAlive(ChannelHandlerContext ctx, HttpRequest request, FullHttpResponse response, boolean forceClose) {
+        boolean keepAlive = !forceClose && request != null && HttpUtil.isKeepAlive(request);
+        if (!keepAlive) {
+            response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+        }
+        if (ctx.pipeline().get(HttpServerCodec.class) != null || ctx.pipeline().get(HttpResponseEncoder.class) != null) {
+            if (!keepAlive) {
+                ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+            } else {
+                ctx.writeAndFlush(response);
+            }
+            return;
+        }
+        List<Object> encoded = new ArrayList<>();
+        try {
+            new HttpEncoder.ResponseEncoder().encode(ctx, response, encoded);
+        } catch (Exception e) {
+            ReferenceCountUtil.release(response);
+            for (Object obj : encoded) {
+                ReferenceCountUtil.release(obj);
+            }
+            ctx.close();
+            return;
+        }
+        if (encoded.isEmpty()) {
+            if (!keepAlive) {
+                ctx.close();
+            }
+            return;
+        }
+        for (int i = 0; i < encoded.size() - 1; i++) {
+            ctx.write(encoded.get(i));
+        }
+        ChannelFuture lastFuture = ctx.writeAndFlush(encoded.get(encoded.size() - 1));
+        if (!keepAlive) {
+            lastFuture.addListener(ChannelFutureListener.CLOSE);
         }
     }
 
     /**
      * 渲染静态页面(index / favicon)
      */
-    public static void serveIndex(ChannelHandlerContext ctx, FullHttpRequest req) {
+    public static void serveIndex(ChannelHandlerContext ctx, HttpRequest req) {
         if ("/favicon.ico".equals(req.uri())) {
             byte[] body = loadResource("static/favicon.ico");
             FullHttpResponse resp = buildResponse(ctx, HttpResponseStatus.OK, body);

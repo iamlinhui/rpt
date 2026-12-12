@@ -1,11 +1,22 @@
 package cn.holmes.rpt.server.handler;
 
+import cn.holmes.rpt.base.config.ConfigHolder;
+import cn.holmes.rpt.base.config.ProxyType;
 import cn.holmes.rpt.base.config.RemoteConfig;
+import cn.holmes.rpt.base.config.ServerConfig;
+import cn.holmes.rpt.base.protocol.ChannelEvent;
 import cn.holmes.rpt.base.protocol.Endpoint;
+import cn.holmes.rpt.base.protocol.Message;
+import cn.holmes.rpt.base.protocol.MessageType;
+import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
+import cn.holmes.rpt.server.cache.TrafficStatsCache;
+import cn.holmes.rpt.server.session.ServerSessions;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPipeline;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.socksx.v5.*;
 import io.netty.handler.timeout.IdleStateHandler;
@@ -14,8 +25,17 @@ import io.netty.handler.timeout.ReadTimeoutHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * SOCKS5 握手与目标建连处理器：
+ * 收到客户端 TYPE_CONNECTED ACK 后再回复 SUCCESS 并交接给 TcpHandler。
+ */
 public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
 
     private static final Logger logger = LoggerFactory.getLogger(Socks5Handler.class);
@@ -27,9 +47,15 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
     private static final String NAME_CMD_DECODER = "socksCmdDecoder";
     private static final String NAME_ENCODER = "socksMessageEncoder";
 
+    private enum Stage {
+        HANDSHAKING, CONNECTING, RESPONDING, HANDED_OFF, CLOSED
+    }
+
     private final Channel serverChannel;
     private final RemoteConfig remoteConfig;
     private final boolean requireAuth;
+    private ScheduledFuture<?> connectTimeoutFuture;
+    private Stage stage = Stage.HANDSHAKING;
 
     public Socks5Handler(Channel serverChannel, RemoteConfig remoteConfig) {
         this.serverChannel = serverChannel;
@@ -39,7 +65,6 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
 
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
-        // ReadTimeout → InitDecoder → Encoder → Socks5Handler
         ctx.pipeline().addBefore(ctx.name(), NAME_TIMEOUT, new ReadTimeoutHandler(10, TimeUnit.SECONDS));
         ctx.pipeline().addBefore(ctx.name(), NAME_INIT_DECODER, new Socks5InitialRequestDecoder());
         ctx.pipeline().addBefore(ctx.name(), NAME_ENCODER, Socks5ServerEncoder.DEFAULT);
@@ -59,28 +84,27 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
     }
 
     private void handleInit(ChannelHandlerContext ctx, Socks5InitialRequest req) {
+        Socks5AuthMethod method = requireAuth ? Socks5AuthMethod.PASSWORD : Socks5AuthMethod.NO_AUTH;
+        if (!req.authMethods().contains(method)) {
+            logger.info("[socks5] client did not offer {} auth, remote={}", method, ctx.channel().remoteAddress());
+            failAndClose(ctx, new DefaultSocks5InitialResponse(Socks5AuthMethod.UNACCEPTED));
+            return;
+        }
+        ctx.writeAndFlush(new DefaultSocks5InitialResponse(method));
         if (requireAuth) {
-            if (!req.authMethods().contains(Socks5AuthMethod.PASSWORD)) {
-                logger.info("[socks5] client did not offer PASSWORD auth, remote={}", ctx.channel().remoteAddress());
-                failAndClose(ctx, new DefaultSocks5InitialResponse(Socks5AuthMethod.UNACCEPTED));
-                return;
-            }
-            ctx.writeAndFlush(new DefaultSocks5InitialResponse(Socks5AuthMethod.PASSWORD));
             ctx.pipeline().replace(NAME_INIT_DECODER, NAME_AUTH_DECODER, new Socks5PasswordAuthRequestDecoder());
         } else {
-            ctx.writeAndFlush(new DefaultSocks5InitialResponse(Socks5AuthMethod.NO_AUTH));
             ctx.pipeline().replace(NAME_INIT_DECODER, NAME_CMD_DECODER, new Socks5CommandRequestDecoder());
         }
     }
 
     private void handleAuth(ChannelHandlerContext ctx, Socks5PasswordAuthRequest req) {
-        boolean ok = checkCredential(req.username(), req.password());
-        ctx.writeAndFlush(new DefaultSocks5PasswordAuthResponse(ok ? Socks5PasswordAuthStatus.SUCCESS : Socks5PasswordAuthStatus.FAILURE));
-        if (!ok) {
+        if (!checkCredential(req.username(), req.password())) {
             logger.info("[socks5] username/password authentication failed, user={}, remote={}", req.username(), ctx.channel().remoteAddress());
-            ctx.close();
+            failAndClose(ctx, new DefaultSocks5PasswordAuthResponse(Socks5PasswordAuthStatus.FAILURE));
             return;
         }
+        ctx.writeAndFlush(new DefaultSocks5PasswordAuthResponse(Socks5PasswordAuthStatus.SUCCESS));
         ctx.pipeline().replace(NAME_AUTH_DECODER, NAME_CMD_DECODER, new Socks5CommandRequestDecoder());
     }
 
@@ -97,37 +121,142 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
             failAndClose(ctx, new DefaultSocks5CommandResponse(Socks5CommandStatus.FAILURE, Socks5AddressType.IPv4));
             return;
         }
-        ctx.channel().attr(Server.DYNAMIC_TARGET).set(new Endpoint(host, port));
-        logger.debug("[socks5] handshake complete, target={}:{}", host, port);
+        Map<String, Channel> channels = serverChannel.attr(Server.CHANNELS).get();
+        if (channels == null || !serverChannel.isActive()) {
+            failAndClose(ctx, new DefaultSocks5CommandResponse(Socks5CommandStatus.FAILURE, Socks5AddressType.IPv4));
+            return;
+        }
+        stage = Stage.CONNECTING;
+        String channelId = ctx.channel().id().asLongText();
         ctx.channel().config().setAutoRead(false);
-        ctx.writeAndFlush(new DefaultSocks5CommandResponse(Socks5CommandStatus.SUCCESS, Socks5AddressType.IPv4)).addListener((ChannelFutureListener) future -> {
-            if (!future.isSuccess()) {
-                ctx.close();
-                return;
+        ctx.channel().attr(Server.DYNAMIC_TARGET).set(new Endpoint(host, port));
+        ctx.channel().attr(Server.PROXY_TYPE).set(ProxyType.SOCKS5);
+        ctx.channel().attr(Server.CHANNEL_ID).set(channelId);
+        ctx.channel().attr(Server.SERVER_ID).set(serverChannel.id().asLongText());
+        ctx.channel().attr(Server.RULE_KEY).set(TrafficStatsCache.ruleKey(ProxyType.SOCKS5, remoteConfig != null ? remoteConfig.getRemotePort() : 0, null));
+        channels.put(channelId, ctx.channel());
+
+        RemoteConfig targetConfig = new RemoteConfig();
+        targetConfig.setProxyType(ProxyType.SOCKS5);
+        targetConfig.setRemotePort(remoteConfig != null ? remoteConfig.getRemotePort() : 0);
+        targetConfig.setLocalIp(host);
+        targetConfig.setLocalPort(port);
+
+        Meta meta = new Meta(channelId, targetConfig).setServerId(serverChannel.id().asLongText());
+        serverChannel.writeAndFlush(new Message(MessageType.TYPE_CONNECTED, meta, Unpooled.EMPTY_BUFFER));
+        logger.debug("[socks5] requested target connect, target={}:{}", host, port);
+
+        ServerConfig serverConfig = ConfigHolder.getServerConfig();
+        long connectTimeout = serverConfig != null ? serverConfig.getTcpConnectTimeout() : 10;
+        connectTimeoutFuture = ctx.channel().eventLoop().schedule(() -> {
+            if (ctx.channel().isOpen()) {
+                logger.debug("[socks5] target connect timed out, target={}:{}, remote={}", host, port, ctx.channel().remoteAddress());
+                failCommand(ctx, Socks5CommandStatus.TTL_EXPIRED);
             }
-            ctx.pipeline().addLast(new TcpHandler(serverChannel, remoteConfig));
-            ctx.pipeline().remove(NAME_CMD_DECODER);
-            ctx.pipeline().remove(NAME_ENCODER);
-            // 握手超时 → 代理阶段空闲超时
-            ctx.pipeline().replace(NAME_TIMEOUT, NAME_IDLE, new IdleStateHandler(0, 0, 600, TimeUnit.SECONDS));
-            ctx.pipeline().remove(this);
-        });
+        }, connectTimeout, TimeUnit.SECONDS);
+    }
+
+    @Override
+    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+        if (evt instanceof ChannelEvent && ((ChannelEvent) evt).getMessageType() == MessageType.TYPE_DISCONNECTED) {
+            failCommand(ctx, Socks5CommandStatus.FAILURE);
+            return;
+        }
+        if (Objects.equals(ProxyType.SOCKS5, evt)) {
+            onTargetConnected(ctx);
+            return;
+        }
+        super.userEventTriggered(ctx, evt);
+    }
+
+    private void onTargetConnected(ChannelHandlerContext ctx) {
+        cancelConnectTimeout();
+        if (stage != Stage.CONNECTING) {
+            return;
+        }
+        stage = Stage.RESPONDING;
+        Channel tunnel = ctx.channel().attr(Server.PROXY).get();
+        ctx.writeAndFlush(new DefaultSocks5CommandResponse(Socks5CommandStatus.SUCCESS, Socks5AddressType.IPv4))
+                .addListener((ChannelFutureListener) future -> {
+                    if (!future.isSuccess()) {
+                        ctx.close();
+                        return;
+                    }
+                    handoffToTcp(ctx, tunnel);
+                });
+    }
+
+    private void handoffToTcp(ChannelHandlerContext ctx, Channel tunnel) {
+        if (stage != Stage.RESPONDING) {
+            return;
+        }
+        stage = Stage.HANDED_OFF;
+        ctx.channel().attr(Server.PROXY_TYPE).set(ProxyType.TCP);
+        ServerConfig serverConfig = ConfigHolder.getServerConfig();
+        long idleTimeout = serverConfig != null ? serverConfig.getTcpIdleTimeout() : 600;
+        ChannelPipeline pipeline = ctx.pipeline();
+        pipeline.addLast(new TcpHandler(serverChannel, remoteConfig, true));
+        removeIfPresent(pipeline, NAME_CMD_DECODER);
+        removeIfPresent(pipeline, NAME_ENCODER);
+        if (pipeline.get(NAME_TIMEOUT) != null) {
+            pipeline.replace(NAME_TIMEOUT, NAME_IDLE, new IdleStateHandler(0, 0, idleTimeout, TimeUnit.SECONDS));
+        }
+        if (pipeline.context(this) != null) {
+            pipeline.remove(this);
+        }
+        ServerSessions.resumeReadIfAllowed(ctx.channel(), tunnel);
+    }
+
+    private void failCommand(ChannelHandlerContext ctx, Socks5CommandStatus status) {
+        cancelConnectTimeout();
+        if (stage != Stage.CONNECTING) {
+            return;
+        }
+        stage = Stage.CLOSED;
+        TrafficStatsCache.recordConnectFailure();
+        ServerSessions.unbind(ctx.channel(), serverChannel, ctx.channel().id().asLongText());
+        failAndClose(ctx, new DefaultSocks5CommandResponse(status, Socks5AddressType.IPv4));
+    }
+
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        cancelConnectTimeout();
+        if (stage == Stage.CONNECTING || stage == Stage.RESPONDING) {
+            stage = Stage.CLOSED;
+            ServerSessions.unbind(ctx.channel(), serverChannel, ctx.channel().id().asLongText());
+        }
+        super.channelInactive(ctx);
+    }
+
+    private void cancelConnectTimeout() {
+        if (connectTimeoutFuture != null) {
+            connectTimeoutFuture.cancel(false);
+            connectTimeoutFuture = null;
+        }
+    }
+
+    private static void removeIfPresent(ChannelPipeline pipeline, String name) {
+        if (pipeline.get(name) != null) {
+            pipeline.remove(name);
+        }
     }
 
     private void failAndClose(ChannelHandlerContext ctx, Socks5Message resp) {
+        stage = Stage.CLOSED;
         ctx.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
     }
 
     private boolean checkCredential(String user, String pass) {
-        String token = remoteConfig.getToken();
-        if (token == null) {
+        String token = remoteConfig != null ? remoteConfig.getToken() : null;
+        if (token == null || user == null || pass == null) {
             return false;
         }
         int colon = token.indexOf(':');
         if (colon <= 0 || colon == token.length() - 1) {
             return false;
         }
-        return token.substring(0, colon).equals(user) && token.substring(colon + 1).equals(pass);
+        return MessageDigest.isEqual(token.substring(0, colon).getBytes(StandardCharsets.UTF_8), user.getBytes(StandardCharsets.UTF_8))
+                && MessageDigest.isEqual(token.substring(colon + 1).getBytes(StandardCharsets.UTF_8), pass.getBytes(StandardCharsets.UTF_8));
     }
 
     @Override

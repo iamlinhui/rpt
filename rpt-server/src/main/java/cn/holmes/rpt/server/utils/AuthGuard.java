@@ -25,6 +25,7 @@ public final class AuthGuard {
     private static final String LOGIN_MARKER = "RPT_LOGIN";
     private static final String LOGIN_PAGE = "static/login.html";
     private static final int COOKIE_TTL = 7 * 24 * 3600;
+    public static final int MAX_LOGIN_BODY_BYTES = 8192;
     private static final String HMAC_ALGO = "HmacSHA256";
     private static final SecureRandom RNG = new SecureRandom();
 
@@ -35,21 +36,45 @@ public final class AuthGuard {
      * @return true 放行转发后端;false 已自行写响应,调用方应 return
      */
     public static boolean authenticate(ChannelHandlerContext ctx, FullHttpRequest req, String token) throws Exception {
-        if (validCookie(req, token)) {
+        if (hasValidCookie(req, token)) {
             return true;
         }
         if (HttpMethod.POST.equals(req.method())) {
-            Map<String, String> form = parseFormBody(req);
+            Map<String, String> form = parseFormBody(req.content());
             if (form.containsKey(LOGIN_MARKER)) {
                 handleLoginPost(ctx, req, token, form);
                 return false;
             }
         }
-        renderLoginPage(ctx, req, "");
+        renderLoginPage(ctx, req, "", false);
         return false;
     }
 
-    private static void handleLoginPost(ChannelHandlerContext ctx, FullHttpRequest req, String token, Map<String, String> form) throws Exception {
+    public static boolean hasValidCookie(HttpRequest req, String token) throws Exception {
+        return validCookie(req, token);
+    }
+
+    public static boolean isLoginFormCandidate(HttpRequest req) {
+        if (!HttpMethod.POST.equals(req.method())) {
+            return false;
+        }
+        if (HttpUtil.isContentLengthSet(req)) {
+            long contentLength = HttpUtil.getContentLength(req, -1);
+            return contentLength >= 0 && contentLength <= MAX_LOGIN_BODY_BYTES;
+        }
+        return true;
+    }
+
+    public static void handleLoginBody(ChannelHandlerContext ctx, HttpRequest req, String token, ByteBuf body) throws Exception {
+        Map<String, String> form = parseFormBody(body);
+        if (form.containsKey(LOGIN_MARKER)) {
+            handleLoginPost(ctx, req, token, form);
+            return;
+        }
+        renderLoginPage(ctx, req, "", false);
+    }
+
+    private static void handleLoginPost(ChannelHandlerContext ctx, HttpRequest req, String token, Map<String, String> form) throws Exception {
         String uri = req.uri();
         String redirect = (uri != null && uri.startsWith("/") && !uri.startsWith("//")) ? uri : "/";
         if (matches(form.get("user"), form.get("pass"), token)) {
@@ -64,11 +89,11 @@ public final class AuthGuard {
             resp.headers().set(HttpHeaderNames.SET_COOKIE, setCookie);
             FullHttpHelper.writeKeepAlive(ctx, req, resp);
         } else {
-            renderLoginPage(ctx, req, "账号或密码错误");
+            renderLoginPage(ctx, req, "账号或密码错误", false);
         }
     }
 
-    private static boolean validCookie(FullHttpRequest req, String token) throws Exception {
+    private static boolean validCookie(HttpRequest req, String token) throws Exception {
         String header = req.headers().get(HttpHeaderNames.COOKIE);
         if (header == null || header.isEmpty()) {
             return false;
@@ -90,12 +115,16 @@ public final class AuthGuard {
         if (parts.length != 3) {
             return false;
         }
-        long exp = Long.parseLong(parts[0]);
-        if (exp <= System.currentTimeMillis() / 1000L) {
+        try {
+            long exp = Long.parseLong(parts[0]);
+            if (exp <= System.currentTimeMillis() / 1000L) {
+                return false;
+            }
+            String data = parts[0] + "." + parts[1];
+            return MessageDigest.isEqual(hmac(token, data), hexDecode(parts[2]));
+        } catch (IllegalArgumentException e) {
             return false;
         }
-        String data = parts[0] + "." + parts[1];
-        return MessageDigest.isEqual(hmac(token, data), hexDecode(parts[2]));
     }
 
     /**
@@ -108,17 +137,16 @@ public final class AuthGuard {
         return MessageDigest.isEqual((user + ":" + pass).getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void renderLoginPage(ChannelHandlerContext ctx, FullHttpRequest req, String error) {
+    public static void renderLoginPage(ChannelHandlerContext ctx, HttpRequest req, String error, boolean forceClose) {
         String html = new String(FullHttpHelper.loadResource(LOGIN_PAGE), StandardCharsets.UTF_8);
         String errHtml = error.isEmpty() ? "" : "<div class=\"err\">" + error + "</div>";
         byte[] body = html.replace("{{ERROR}}", errHtml).getBytes(StandardCharsets.UTF_8);
         FullHttpResponse resp = FullHttpHelper.buildResponse(ctx, HttpResponseStatus.OK, body);
         resp.headers().set(HttpHeaderNames.CONTENT_TYPE, HttpHeaderValues.TEXT_HTML);
-        FullHttpHelper.writeKeepAlive(ctx, req, resp);
+        FullHttpHelper.writeKeepAlive(ctx, req, resp, forceClose);
     }
 
-    private static Map<String, String> parseFormBody(FullHttpRequest req) {
-        ByteBuf buf = req.content();
+    private static Map<String, String> parseFormBody(ByteBuf buf) {
         if (buf == null || !buf.isReadable()) {
             return new HashMap<>();
         }

@@ -1,39 +1,53 @@
 package cn.holmes.rpt.server.handler;
 
+import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.config.ProxyType;
 import cn.holmes.rpt.base.config.RemoteConfig;
-import cn.holmes.rpt.base.mux.ChannelBuffer;
+import cn.holmes.rpt.base.config.ServerConfig;
+import cn.holmes.rpt.base.protocol.Endpoint;
 import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
-import cn.holmes.rpt.base.protocol.Endpoint;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
+import cn.holmes.rpt.server.session.ServerSessions;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.timeout.IdleStateEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Objects;
-import java.util.Optional;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 处理服务器接收到的外部请求
  */
 public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
+    private static final Logger logger = LoggerFactory.getLogger(TcpHandler.class);
+
     private final Channel serverChannel;
     private final RemoteConfig remoteConfig;
+    private final boolean alreadyConnected;
     private boolean activated;
     private final Deque<ByteBuf> pending = new ArrayDeque<>();
+    private ScheduledFuture<?> connectTimeoutFuture;
 
     public TcpHandler(Channel serverChannel, RemoteConfig remoteConfig) {
+        this(serverChannel, remoteConfig, false);
+    }
+
+    public TcpHandler(Channel serverChannel, RemoteConfig remoteConfig, boolean alreadyConnected) {
         this.serverChannel = serverChannel;
         this.remoteConfig = remoteConfig;
+        this.alreadyConnected = alreadyConnected;
     }
 
     @Override
@@ -49,10 +63,7 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
     @Override
     public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
         // 外部连接恢复可写时排空积压
-        ChannelBuffer buffer = ctx.channel().attr(Server.BUFFER).get();
-        if (Objects.nonNull(buffer)) {
-            buffer.drain();
-        }
+        ServerSessions.drainBuffer(ctx.channel());
         super.channelWritabilityChanged(ctx);
     }
 
@@ -66,21 +77,18 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
             ctx.fireUserEventTriggered(evt);
             return;
         }
+        cancelConnectTimeout();
         Channel tunnel = ctx.channel().attr(Server.PROXY).get();
         ByteBuf buf;
         while ((buf = pending.poll()) != null) {
-            if (!buf.isReadable()) {
+            if (!buf.isReadable() || Objects.isNull(tunnel)) {
                 buf.release();
                 continue;
             }
-            if (Objects.isNull(tunnel)) {
-                buf.release();
-                continue;
-            }
-            TrafficStatsCache.recordIn(serverChannel.id().asLongText(), buf.readableBytes());
+            TrafficStatsCache.recordIn(serverChannel.id().asLongText(), ctx.channel().attr(Server.RULE_KEY).get(), buf.readableBytes());
             send(tunnel, MessageType.TYPE_DATA, buf, ctx);
         }
-        ctx.channel().config().setAutoRead(true);
+        ServerSessions.resumeReadIfAllowed(ctx.channel(), tunnel);
     }
 
     /**
@@ -96,9 +104,25 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
         // 通道级背压回调据此定位会话与所属客户端
         ctx.channel().attr(Server.CHANNEL_ID).set(ctx.channel().id().asLongText());
         ctx.channel().attr(Server.SERVER_ID).set(serverChannel.id().asLongText());
+        if (ctx.channel().attr(Server.RULE_KEY).get() == null && remoteConfig != null) {
+            ProxyType ruleType = remoteConfig.getProxyType() != null ? remoteConfig.getProxyType() : ProxyType.TCP;
+            ctx.channel().attr(Server.RULE_KEY).set(TrafficStatsCache.ruleKey(ruleType, remoteConfig.getRemotePort(), null));
+        }
+        if (alreadyConnected) {
+            return;
+        }
         serverChannel.attr(Server.CHANNELS).get().put(ctx.channel().id().asLongText(), ctx.channel());
         ctx.channel().config().setAutoRead(false);
         send(serverChannel, MessageType.TYPE_CONNECTED, Unpooled.EMPTY_BUFFER, ctx);
+        ServerConfig serverConfig = ConfigHolder.getServerConfig();
+        long connectTimeout = serverConfig != null ? serverConfig.getTcpConnectTimeout() : 10;
+        connectTimeoutFuture = ctx.channel().eventLoop().schedule(() -> {
+            if (ctx.channel().isOpen() && ctx.channel().attr(Server.PROXY).get() == null) {
+                logger.debug("[tcp] connect ACK timed out, closing {}", ctx.channel().remoteAddress());
+                TrafficStatsCache.recordConnectFailure();
+                ctx.close();
+            }
+        }, connectTimeout, TimeUnit.SECONDS);
     }
 
     @Override
@@ -109,7 +133,7 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
             pending.add(buf.retain());
             return;
         }
-        TrafficStatsCache.recordIn(serverChannel.id().asLongText(), buf.readableBytes());
+        TrafficStatsCache.recordIn(serverChannel.id().asLongText(), ctx.channel().attr(Server.RULE_KEY).get(), buf.readableBytes());
         send(tunnel, MessageType.TYPE_DATA, buf.retain(), ctx);
     }
 
@@ -118,27 +142,14 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
      */
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        cancelConnectTimeout();
         ByteBuf buf;
         while ((buf = pending.poll()) != null) {
             buf.release();
         }
         // 外部连接断开时释放积压，防止ByteBuf泄漏
-        ChannelBuffer buffer = ctx.channel().attr(Server.BUFFER).getAndSet(null);
-        if (Objects.nonNull(buffer)) {
-            buffer.release();
-        }
-        ctx.channel().attr(Server.PAUSED).set(null);
-        Optional.ofNullable(serverChannel.attr(Server.CHANNELS).get()).ifPresent(channelMap -> channelMap.remove(ctx.channel().id().asLongText()));
-        Channel tunnel = ctx.channel().attr(Server.PROXY).getAndSet(null);
-        if (Objects.nonNull(tunnel) && tunnel.isActive()) {
-            String channelId = ctx.channel().id().asLongText();
-            Optional.ofNullable(tunnel.attr(Server.STREAM_SET).get()).ifPresent(streamSet -> {
-                if (streamSet.remove(channelId)) {
-                    TrafficStatsCache.decrementProxyChannels(serverChannel.id().asLongText());
-                }
-            });
-            send(tunnel, MessageType.TYPE_DISCONNECTED, Unpooled.EMPTY_BUFFER, ctx);
-        }
+        ServerSessions.releaseBuffer(ctx.channel());
+        ServerSessions.unbind(ctx.channel(), serverChannel, ctx.channel().id().asLongText());
     }
 
     /**
@@ -146,7 +157,15 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
      */
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+        logger.debug("[tcp] channel error, remote={}: {}", ctx.channel().remoteAddress(), cause.getMessage());
         ctx.close();
+    }
+
+    private void cancelConnectTimeout() {
+        if (connectTimeoutFuture != null) {
+            connectTimeoutFuture.cancel(false);
+            connectTimeoutFuture = null;
+        }
     }
 
     /**
@@ -162,14 +181,15 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
      * build config
      */
     protected RemoteConfig getRemoteConfig(MessageType type, ChannelHandlerContext ctx) {
-        if (MessageType.TYPE_CONNECTED.equals(type)) {
-            Endpoint target = ctx.channel().attr(Server.DYNAMIC_TARGET).get();
-            if (target != null) {
-                RemoteConfig cfg = new RemoteConfig();
-                cfg.setLocalIp(target.getHost());
-                cfg.setLocalPort(target.getPort());
-                return cfg;
-            }
+        if (!MessageType.TYPE_CONNECTED.equals(type)) {
+            return null;
+        }
+        Endpoint target = ctx.channel().attr(Server.DYNAMIC_TARGET).get();
+        if (target != null) {
+            RemoteConfig cfg = new RemoteConfig();
+            cfg.setLocalIp(target.getHost());
+            cfg.setLocalPort(target.getPort());
+            return cfg;
         }
         return remoteConfig;
     }

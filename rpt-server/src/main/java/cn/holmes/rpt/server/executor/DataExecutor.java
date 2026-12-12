@@ -54,7 +54,7 @@ public class DataExecutor implements MessageExecutor {
         }
         ProxyType proxyType = localChannel.attr(Server.PROXY_TYPE).get();
         ByteBuf data = message.hasDataBuf() ? message.getDataBuf().retain() : Unpooled.EMPTY_BUFFER;
-        TrafficStatsCache.recordOut(meta.getServerId(), data.readableBytes());
+        TrafficStatsCache.recordOut(meta.getServerId(), localChannel.attr(Server.RULE_KEY).get(), data.readableBytes());
         if (Objects.equals(ProxyType.UDP, proxyType)) {
             // UDP本地通道按端口共享，无法挂per-session缓冲区，直接写出不排队
             Map<String, InetSocketAddress> senders = localChannel.attr(Server.UDP_SENDERS).get();
@@ -98,6 +98,9 @@ public class DataExecutor implements MessageExecutor {
         String serverId = localChannel.attr(Server.SERVER_ID).get();
         if (Objects.isNull(tunnel) || !tunnel.isActive() || Objects.isNull(channelId) || Objects.isNull(serverId)) {
             return;
+        }
+        if (type == MessageType.TYPE_PAUSE) {
+            TrafficStatsCache.recordBackpressure();
         }
         Meta meta = new Meta().setChannelId(channelId).setServerId(serverId);
         tunnel.writeAndFlush(new Message(type, meta, Unpooled.EMPTY_BUFFER));

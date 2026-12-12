@@ -10,6 +10,7 @@ import io.protostuff.runtime.RuntimeSchema;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public class ProtostuffDataOutputStream implements ObjectOutputStream {
 
@@ -31,11 +32,11 @@ public class ProtostuffDataOutputStream implements ObjectOutputStream {
                 Schema<Wrapper> schema = RuntimeSchema.getSchema(Wrapper.class);
                 Wrapper wrapper = new Wrapper(obj);
                 bytes = GraphIOUtil.toByteArray(wrapper, schema, buffer);
-                classNameBytes = Wrapper.class.getName().getBytes();
+                classNameBytes = Wrapper.class.getName().getBytes(StandardCharsets.UTF_8);
             } else {
                 Schema schema = RuntimeSchema.getSchema(obj.getClass());
                 bytes = GraphIOUtil.toByteArray(obj, schema, buffer);
-                classNameBytes = obj.getClass().getName().getBytes();
+                classNameBytes = obj.getClass().getName().getBytes(StandardCharsets.UTF_8);
             }
         } finally {
             buffer.clear();

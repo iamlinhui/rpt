@@ -72,6 +72,16 @@ public class ServerConfig {
      */
     private long udpConnectTimeout = 10;
 
+    /**
+     * TCP/SOCKS5 代理连接空闲超时（秒）
+     */
+    private long tcpIdleTimeout = 600;
+
+    /**
+     * TCP 待建立代理连接（等待客户端 ACK）超时（秒）
+     */
+    private long tcpConnectTimeout = 10;
+
     public boolean authorize(String clientKey) {
         if (token == null || token.isEmpty()) {
             return false;
@@ -282,5 +292,21 @@ public class ServerConfig {
 
     public void setUdpConnectTimeout(long udpConnectTimeout) {
         this.udpConnectTimeout = udpConnectTimeout;
+    }
+
+    public long getTcpIdleTimeout() {
+        return tcpIdleTimeout > 0 ? tcpIdleTimeout : 600;
+    }
+
+    public void setTcpIdleTimeout(long tcpIdleTimeout) {
+        this.tcpIdleTimeout = tcpIdleTimeout;
+    }
+
+    public long getTcpConnectTimeout() {
+        return tcpConnectTimeout > 0 ? tcpConnectTimeout : 10;
+    }
+
+    public void setTcpConnectTimeout(long tcpConnectTimeout) {
+        this.tcpConnectTimeout = tcpConnectTimeout;
     }
 }

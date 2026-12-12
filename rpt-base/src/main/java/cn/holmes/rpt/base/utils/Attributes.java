@@ -30,6 +30,10 @@ public interface Attributes {
         AttributeKey<Channel> PROXY = AttributeKey.newInstance("PROXY");
         AttributeKey<String> SERVER_ID = AttributeKey.newInstance("SERVER_ID");
         AttributeKey<ProxyType> PROXY_TYPE = AttributeKey.newInstance("PROXY_TYPE");
+        /**
+         * 外部连接所属的代理规则标识（如 TCP:2222 / UDP:5353 / SOCKS5:1080 / HTTP:app.example.com）
+         */
+        AttributeKey<String> RULE_KEY = AttributeKey.newInstance("SERVER_RULE_KEY");
         AttributeKey<Endpoint> DYNAMIC_TARGET = AttributeKey.newInstance("DYNAMIC_TARGET");
         /**
          * 隧道上承载的会话channelId集合（多路复用反向索引，隧道断开时据此清理会话）
@@ -94,6 +98,14 @@ public interface Attributes {
          * 本地连接对应的会话channelId（供缓冲区回调构造PAUSE/RESUME的Meta）
          */
         AttributeKey<String> CHANNEL_ID = AttributeKey.newInstance("CLIENT_CHANNEL_ID");
+        /**
+         * 控制通道本次认证被服务端拒绝（用于触发指数退避）
+         */
+        AttributeKey<Boolean> AUTH_REJECTED = AttributeKey.newInstance("CLIENT_AUTH_REJECTED");
+        /**
+         * 控制通道发生致命认证错误（如 clientKey 无效），停止重连
+         */
+        AttributeKey<Boolean> AUTH_FATAL = AttributeKey.newInstance("CLIENT_AUTH_FATAL");
     }
 
 }

@@ -1,15 +1,19 @@
 package cn.holmes.rpt.client.executor;
 
+import cn.holmes.rpt.base.bootstrap.Application;
 import cn.holmes.rpt.base.executor.MessageExecutor;
 import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.utils.Attributes.Client;
+import cn.holmes.rpt.client.ClientApplication;
 import cn.holmes.rpt.client.cache.TunnelPool;
+import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.ChannelHandlerContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -24,16 +28,28 @@ public class AuthExecutor implements MessageExecutor {
 
     @Override
     public void execute(ChannelHandlerContext context, Message message) {
-        for (String remoteResult : Optional.ofNullable(message.getMeta().getRemoteResult()).orElse(Collections.emptyList())) {
+        List<String> results = Optional.ofNullable(message.getMeta().getRemoteResult()).orElse(Collections.emptyList());
+        for (String remoteResult : results) {
             logger.info(remoteResult);
         }
         boolean connection = message.getMeta().isConnection();
         if (connection) {
             logger.info("[auth] connected successfully, clientKey: {}", message.getMeta().getClientKey());
+            Application<Bootstrap> application = context.channel().attr(Client.APPLICATION).get();
+            if (application instanceof ClientApplication) {
+                ((ClientApplication) application).resetAuthBackoff();
+            }
             context.channel().attr(Client.CHANNELS).setIfAbsent(new ConcurrentHashMap<>(1024));
             TunnelPool.getInstance().init(context.channel(), message.getMeta().getServerId());
             return;
         }
-        logger.info("[auth] connection rejected, clientKey: {}", message.getMeta().getClientKey());
+        boolean fatal = results.stream().anyMatch(r -> r != null && r.contains("Invalid client key"));
+        if (fatal) {
+            context.channel().attr(Client.AUTH_FATAL).set(true);
+            logger.error("[auth] invalid clientKey {}, stopping reconnect", message.getMeta().getClientKey());
+        } else {
+            context.channel().attr(Client.AUTH_REJECTED).set(true);
+            logger.warn("[auth] connection rejected, clientKey: {}", message.getMeta().getClientKey());
+        }
     }
 }

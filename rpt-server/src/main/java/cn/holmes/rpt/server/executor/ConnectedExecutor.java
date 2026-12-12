@@ -28,7 +28,7 @@ public class ConnectedExecutor implements MessageExecutor {
     @Override
     public void execute(ChannelHandlerContext context, Message message) throws Exception {
         Meta meta = message.getMeta();
-        if (Objects.isNull(meta)) {
+        if (Objects.isNull(meta) || Objects.isNull(meta.getServerId()) || Objects.isNull(meta.getChannelId())) {
             return;
         }
         String serverId = meta.getServerId();
@@ -58,18 +58,31 @@ public class ConnectedExecutor implements MessageExecutor {
             context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
             return;
         }
-        // ADD失败说明该会话已绑定在其他隧道上
-        if (!streamSet.add(channelId)) {
-            return;
-        }
-        TrafficStatsCache.incrementProxyChannels(serverId);
         ProxyType proxyType = localChannel.attr(Server.PROXY_TYPE).get();
         if (Objects.equals(ProxyType.UDP, proxyType)) {
+            // ADD失败说明该会话已绑定在其他隧道上
+            if (!streamSet.add(channelId)) {
+                return;
+            }
+            TrafficStatsCache.onSessionOpen(serverId, localChannel.attr(Server.RULE_KEY).get());
             ChannelEvent fireEvent = new ChannelEvent(channelId, tunnel, getMessageType());
             localChannel.pipeline().fireUserEventTriggered(fireEvent);
             return;
         }
-        localChannel.attr(Server.PROXY).set(tunnel);
+        String activeChannelId = localChannel.attr(Server.CHANNEL_ID).get();
+        if (activeChannelId != null && !Objects.equals(channelId, activeChannelId)) {
+            context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
+            return;
+        }
+        // 跨隧道原子占位，防止重复ACK覆盖PROXY并导致计数翻倍
+        if (!localChannel.attr(Server.PROXY).compareAndSet(null, tunnel)) {
+            context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
+            return;
+        }
+        if (!streamSet.add(channelId)) {
+            return;
+        }
+        TrafficStatsCache.onSessionOpen(serverId, localChannel.attr(Server.RULE_KEY).get());
         localChannel.pipeline().fireUserEventTriggered(proxyType);
     }
 }

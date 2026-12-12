@@ -18,12 +18,17 @@ const (
 	defaultTunnelCount = 4
 )
 
+type tunnelEntry struct {
+	conn *protocol.Conn
+	load int64
+}
+
 // Pool 共享数据隧道池：控制通道认证成功后建立n条常驻隧道，
-// k个外部会话通过channelId复用这n条隧道（轮询选路）。
+// k个外部会话通过channelId复用这n条隧道（最少连接+轮询选路）。
 // 隧道断开自动补连，控制通道断开时Close关闭全部。
 type Pool struct {
 	mu        sync.Mutex
-	tunnels   []*protocol.Conn
+	tunnels   []*tunnelEntry
 	counter   int64
 	dial      func() (*protocol.Conn, error)
 	onMessage func(*protocol.Conn, *protocol.Message)
@@ -53,19 +58,27 @@ func (p *Pool) Init(clientKey, serverId string, count int) {
 		count = maxTunnelCount
 	}
 	p.mu.Lock()
+	if !p.stopped {
+		close(p.stopCh)
+	}
+	oldTunnels := p.tunnels
+	p.tunnels = nil
 	p.clientKey = clientKey
 	p.serverId = serverId
 	p.stopCh = make(chan struct{})
 	p.stopped = false
 	stopCh := p.stopCh
 	p.mu.Unlock()
+	for _, e := range oldTunnels {
+		e.conn.Close()
+	}
 	log.Printf("[tunnel] establishing %d shared data tunnels", count)
 	for i := 0; i < count; i++ {
 		go p.connect(stopCh, 0)
 	}
 }
 
-// Pick 轮询选择一条活跃隧道，无可用隧道返回nil
+// Pick 选择活跃且负载最低的隧道，同等负载按轮询平局打破；无可用隧道返回nil
 func (p *Pool) Pick() *protocol.Conn {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -73,17 +86,42 @@ func (p *Pool) Pick() *protocol.Conn {
 	if n == 0 {
 		return nil
 	}
+	start := int((atomic.AddInt64(&p.counter, 1) - 1) % int64(n))
+	if start < 0 {
+		start += n
+	}
+	var best *tunnelEntry
 	for i := 0; i < n; i++ {
-		idx := int((atomic.AddInt64(&p.counter, 1) - 1) % int64(n))
-		if idx < 0 {
-			idx += n
+		e := p.tunnels[(start+i)%n]
+		if e.conn.IsClosed() {
+			continue
 		}
-		t := p.tunnels[idx]
-		if !t.IsClosed() {
-			return t
+		if best == nil || e.load < best.load {
+			best = e
 		}
 	}
-	return nil
+	if best == nil {
+		return nil
+	}
+	return best.conn
+}
+
+// AddLoad 增减指定隧道上的活跃会话负载计数
+func (p *Pool) AddLoad(conn *protocol.Conn, delta int64) {
+	if conn == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, e := range p.tunnels {
+		if e.conn == conn {
+			e.load += delta
+			if e.load < 0 {
+				e.load = 0
+			}
+			return
+		}
+	}
 }
 
 // Close 控制通道断开时关闭所有隧道并停止补连
@@ -93,11 +131,11 @@ func (p *Pool) Close() {
 		p.stopped = true
 		close(p.stopCh)
 	}
-	conns := p.tunnels
+	entries := p.tunnels
 	p.tunnels = nil
 	p.mu.Unlock()
-	for _, c := range conns {
-		c.Close()
+	for _, e := range entries {
+		e.conn.Close()
 	}
 }
 
@@ -129,7 +167,7 @@ func (p *Pool) connect(stopCh chan struct{}, backoff int) {
 	p.mu.Lock()
 	current := !p.stopped && p.stopCh == stopCh
 	if current {
-		p.tunnels = append(p.tunnels, conn)
+		p.tunnels = append(p.tunnels, &tunnelEntry{conn: conn})
 	}
 	size := len(p.tunnels)
 	p.mu.Unlock()
@@ -168,8 +206,8 @@ func (p *Pool) readLoop(conn *protocol.Conn, stopCh chan struct{}) {
 func (p *Pool) remove(conn *protocol.Conn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for i, t := range p.tunnels {
-		if t == conn {
+	for i, e := range p.tunnels {
+		if e.conn == conn {
 			p.tunnels = append(p.tunnels[:i], p.tunnels[i+1:]...)
 			return
 		}

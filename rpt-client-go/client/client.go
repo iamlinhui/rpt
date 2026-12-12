@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ type session struct {
 	local  net.Conn
 	tunnel *protocol.Conn
 	meta   *protocol.Meta
+	isUDP  bool
 	// buf 下行积压队列：隧道读循环只入队不写本地，由 sessionWriter 消费，避免慢本地服务拖停整条隧道
 	buf *mux.ChannelBuf
 	// paused 被服务端 TYPE_PAUSE 暂停中，本地->隧道方向停止读取
@@ -76,10 +78,16 @@ func New(cfg *config.ClientConfig, tlsConfig *tls.Config) *Client {
 	return c
 }
 
+func (c *Client) isStopped() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopped
+}
+
 func (c *Client) Run() {
 	delay := 0
 	for {
-		if c.stopped {
+		if c.isStopped() {
 			return
 		}
 		if delay > 0 {
@@ -100,8 +108,15 @@ func (c *Client) Run() {
 		// 控制通道断开：关闭所有隧道与会话本地连接
 		c.tunnels.Close()
 		c.closeSessions()
-		if c.resetDelay {
-			c.resetDelay = false
+		c.mu.Lock()
+		reset := c.resetDelay
+		c.resetDelay = false
+		stopped := c.stopped
+		c.mu.Unlock()
+		if stopped {
+			return
+		}
+		if reset {
 			delay = 0
 		}
 		delay += 3
@@ -211,12 +226,19 @@ func (c *Client) handleAuth(serverConn *protocol.Conn, msg *protocol.Message) {
 		log.Printf("[auth] connected successfully, clientKey: %s", msg.Meta.ClientKey)
 		c.mu.Lock()
 		c.serverId = msg.Meta.ServerId
-		c.mu.Unlock()
 		c.resetDelay = true
+		c.mu.Unlock()
 		// 建立n条共享数据隧道，k个外部会话通过channelId复用（serverId由服务端注册响应回填）
 		c.tunnels.Init(c.cfg.ClientKey, msg.Meta.ServerId, c.cfg.TunnelCount)
 	} else {
 		log.Printf("[auth] connection rejected, clientKey: %s", msg.Meta.ClientKey)
+		for _, result := range msg.Meta.RemoteResult {
+			if strings.Contains(result, "Invalid client key") {
+				log.Printf("[auth] fatal rejection (%s), stopping client", result)
+				c.Stop()
+				return
+			}
+		}
 	}
 }
 
@@ -233,6 +255,10 @@ func (c *Client) handleConnected(serverConn *protocol.Conn, msg *protocol.Messag
 	if rc.ProxyType == "HTTP" {
 		httpCfg := c.cfg.GetHttpConfig(rc.Domain)
 		if httpCfg == nil {
+			serverConn.Send(&protocol.Message{
+				Type: protocol.TypeDisconnected,
+				Meta: stripMeta(msg.Meta),
+			})
 			return
 		}
 		rc.LocalIp = httpCfg.LocalIp
@@ -245,7 +271,7 @@ func (c *Client) handleConnected(serverConn *protocol.Conn, msg *protocol.Messag
 	if t == nil {
 		serverConn.Send(&protocol.Message{
 			Type: protocol.TypeDisconnected,
-			Meta: msg.Meta,
+			Meta: stripMeta(msg.Meta),
 		})
 		return
 	}
@@ -257,6 +283,13 @@ func (c *Client) handleConnected(serverConn *protocol.Conn, msg *protocol.Messag
 	}
 }
 
+func stripMeta(meta *protocol.Meta) *protocol.Meta {
+	return &protocol.Meta{
+		ChannelId: meta.ChannelId,
+		ServerId:  meta.ServerId,
+	}
+}
+
 func (c *Client) connectTCP(serverConn *protocol.Conn, t *protocol.Conn, meta *protocol.Meta, rc *protocol.RemoteConfigMsg) {
 	localAddr := net.JoinHostPort(rc.LocalIp, strconv.Itoa(rc.LocalPort))
 	localConn, err := net.DialTimeout("tcp", localAddr, 5*time.Second)
@@ -264,11 +297,13 @@ func (c *Client) connectTCP(serverConn *protocol.Conn, t *protocol.Conn, meta *p
 		log.Printf("[tcp] connect local %s failed: %v", localAddr, err)
 		serverConn.Send(&protocol.Message{
 			Type: protocol.TypeDisconnected,
-			Meta: meta,
+			Meta: stripMeta(meta),
 		})
 		return
 	}
-	go c.relayLocalToTunnel(c.registerSession(localConn, t, meta), meta.ChannelId)
+	if s := c.registerSession(localConn, t, meta, false); s != nil {
+		go c.relayLocalToTunnel(s, meta.ChannelId)
+	}
 }
 
 func (c *Client) connectUDP(serverConn *protocol.Conn, t *protocol.Conn, meta *protocol.Meta, rc *protocol.RemoteConfigMsg) {
@@ -278,7 +313,7 @@ func (c *Client) connectUDP(serverConn *protocol.Conn, t *protocol.Conn, meta *p
 		log.Printf("[udp] resolve %s failed: %v", localAddr, err)
 		serverConn.Send(&protocol.Message{
 			Type: protocol.TypeDisconnected,
-			Meta: meta,
+			Meta: stripMeta(meta),
 		})
 		return
 	}
@@ -288,36 +323,54 @@ func (c *Client) connectUDP(serverConn *protocol.Conn, t *protocol.Conn, meta *p
 		log.Printf("[udp] dial %s failed: %v", localAddr, err)
 		serverConn.Send(&protocol.Message{
 			Type: protocol.TypeDisconnected,
-			Meta: meta,
+			Meta: stripMeta(meta),
 		})
 		return
 	}
 	// 加大 UDP socket 缓冲：隧道以 TCP 突发重放数据报，本地接收方小缓冲区会溢出丢包
 	udpConn.SetReadBuffer(8 * 1024 * 1024)
 	udpConn.SetWriteBuffer(8 * 1024 * 1024)
-	go c.relayLocalToTunnel(c.registerSession(udpConn, t, meta), meta.ChannelId)
+	if s := c.registerSession(udpConn, t, meta, true); s != nil {
+		go c.relayLocalToTunnel(s, meta.ChannelId)
+	}
 }
 
 // registerSession 登记会话并经隧道发送connected ACK（服务端按meta.channelId绑定会话）
-func (c *Client) registerSession(local net.Conn, t *protocol.Conn, meta *protocol.Meta) *session {
+func (c *Client) registerSession(local net.Conn, t *protocol.Conn, meta *protocol.Meta, isUDP bool) *session {
+	dataMeta := stripMeta(meta)
 	s := &session{
-		local:    local,
-		tunnel:   t,
-		meta:     meta,
-		resumeCh: make(chan struct{}, 1),
-		done:     make(chan struct{}),
+		local:  local,
+		tunnel: t,
+		meta:   dataMeta,
+		isUDP:  isUDP,
+		done:   make(chan struct{}),
 	}
-	s.buf = mux.New(c.cfg.HighWater, c.cfg.LowWater, c.cfg.Capacity, c.cfg.BufferLimit,
-		func() { c.signal(s, protocol.TypePause) },
-		func() { c.signal(s, protocol.TypeResume) })
+	if !isUDP {
+		s.resumeCh = make(chan struct{}, 1)
+		s.buf = mux.New(c.cfg.HighWater, c.cfg.LowWater, c.cfg.Capacity, c.cfg.BufferLimit,
+			func() { c.signal(s, protocol.TypePause) },
+			func() { c.signal(s, protocol.TypeResume) })
+	}
 	c.mu.Lock()
+	if c.stopped || t.IsClosed() {
+		c.mu.Unlock()
+		local.Close()
+		return nil
+	}
 	c.sessions[meta.ChannelId] = s
 	c.mu.Unlock()
-	t.Send(&protocol.Message{
+
+	c.tunnels.AddLoad(t, 1)
+	if err := t.Send(&protocol.Message{
 		Type: protocol.TypeConnected,
-		Meta: meta,
-	})
-	go c.sessionWriter(s, meta.ChannelId)
+		Meta: dataMeta,
+	}); err != nil {
+		c.endSession(meta.ChannelId, false, true)
+		return nil
+	}
+	if !isUDP {
+		go c.sessionWriter(s, meta.ChannelId)
+	}
 	return s
 }
 
@@ -379,7 +432,11 @@ func (s *session) write(data []byte) error {
 
 // relayLocalToTunnel 本地->隧道中继，本地关闭时经隧道通知服务端结束会话
 func (c *Client) relayLocalToTunnel(s *session, channelId string) {
-	buf := make([]byte, 32*1024)
+	bufSize := 32 * 1024
+	if s.isUDP {
+		bufSize = 65535
+	}
+	buf := make([]byte, bufSize)
 	for {
 		// 会话已拆除或进入排空关闭：停止读取本地
 		select {
@@ -430,6 +487,12 @@ func (c *Client) handleTunnelMessage(conn *protocol.Conn, msg *protocol.Message)
 		if s == nil || len(msg.Data) == 0 {
 			return
 		}
+		if s.isUDP {
+			if _, err := s.local.Write(msg.Data); err != nil {
+				log.Printf("[udp] write local failed, channelId=%s: %v", msg.Meta.ChannelId, err)
+			}
+			return
+		}
 		// 入队即返回，写本地由 sessionWriter 负责；msg.Data 是每条消息独立分配的切片，可安全异步持有
 		ok, warn := s.buf.TryPush(msg.Data)
 		if warn {
@@ -469,7 +532,7 @@ func (c *Client) handleTunnelClosed(conn *protocol.Conn) {
 // pauseSession 收到服务端 TYPE_PAUSE：停止本地->隧道方向读取，并打断在途的阻塞 Read
 func (c *Client) pauseSession(channelId string) {
 	s := c.session(channelId)
-	if s == nil {
+	if s == nil || s.isUDP {
 		return
 	}
 	if !atomic.CompareAndSwapInt32(&s.paused, 0, 1) {
@@ -482,7 +545,7 @@ func (c *Client) pauseSession(channelId string) {
 // resumeSession 收到服务端 TYPE_RESUME：清除读截止时间并唤醒中继循环
 func (c *Client) resumeSession(channelId string) {
 	s := c.session(channelId)
-	if s == nil {
+	if s == nil || s.isUDP {
 		return
 	}
 	if !atomic.CompareAndSwapInt32(&s.paused, 1, 0) {
@@ -504,7 +567,9 @@ func (s *session) stop() {
 // reset 为 true 时以 RST 关闭，用于数据不完整的场景
 func (s *session) teardown(reset bool) {
 	s.stop()
-	s.buf.Close()
+	if s.buf != nil {
+		s.buf.Close()
+	}
 	if reset {
 		abort(s.local)
 	} else {
@@ -532,6 +597,7 @@ func (c *Client) endSession(channelId string, notify, reset bool) bool {
 	if !ok {
 		return false
 	}
+	c.tunnels.AddLoad(s.tunnel, -1)
 	s.teardown(reset)
 	if notify && !s.tunnel.IsClosed() {
 		s.tunnel.Send(&protocol.Message{
@@ -546,14 +612,21 @@ func (c *Client) endSession(channelId string, notify, reset bool) bool {
 func (c *Client) drainSession(channelId string) {
 	c.mu.Lock()
 	s, ok := c.sessions[channelId]
-	if ok {
-		delete(c.sessions, channelId)
-		c.draining[s] = struct{}{}
-	}
-	c.mu.Unlock()
 	if !ok {
+		c.mu.Unlock()
 		return
 	}
+	if s.isUDP {
+		delete(c.sessions, channelId)
+		c.mu.Unlock()
+		c.tunnels.AddLoad(s.tunnel, -1)
+		s.teardown(false)
+		return
+	}
+	delete(c.sessions, channelId)
+	c.draining[s] = struct{}{}
+	c.mu.Unlock()
+	c.tunnels.AddLoad(s.tunnel, -1)
 	s.stop()
 	// 过期的读截止时间打断在途 Read，中继循环随即因 done 退出
 	s.local.SetReadDeadline(time.Now())

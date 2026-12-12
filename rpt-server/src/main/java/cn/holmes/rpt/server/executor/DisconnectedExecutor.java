@@ -5,6 +5,7 @@ import cn.holmes.rpt.base.executor.MessageExecutor;
 import cn.holmes.rpt.base.mux.ChannelBuffer;
 import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
+import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
 import cn.holmes.rpt.base.protocol.ChannelEvent;
 import cn.holmes.rpt.server.cache.ServerChannelCache;
@@ -28,7 +29,11 @@ public class DisconnectedExecutor implements MessageExecutor {
 
     @Override
     public void execute(ChannelHandlerContext context, Message message) throws Exception {
-        String serverId = message.getMeta().getServerId();
+        Meta meta = message.getMeta();
+        if (Objects.isNull(meta) || Objects.isNull(meta.getServerId()) || Objects.isNull(meta.getChannelId())) {
+            return;
+        }
+        String serverId = meta.getServerId();
         if (!Objects.equals(context.channel().attr(Server.SERVER_ID).get(), serverId)) {
             return;
         }
@@ -37,7 +42,7 @@ public class DisconnectedExecutor implements MessageExecutor {
             return;
         }
         Map<String, Channel> localChannelMap = Optional.ofNullable(serverChannel.attr(Server.CHANNELS).get()).orElse(Collections.emptyMap());
-        String channelId = message.getMeta().getChannelId();
+        String channelId = meta.getChannelId();
         Channel localChannel = localChannelMap.get(channelId);
         if (Objects.isNull(localChannel)) {
             return;
@@ -46,7 +51,7 @@ public class DisconnectedExecutor implements MessageExecutor {
         Channel tunnel = context.channel();
         Set<String> streamSet = tunnel.attr(Server.STREAM_SET).get();
         if (Objects.nonNull(streamSet) && streamSet.remove(channelId)) {
-            TrafficStatsCache.decrementProxyChannels(serverId);
+            TrafficStatsCache.onSessionClose(serverId, localChannel.attr(Server.RULE_KEY).get());
         }
         ProxyType proxyType = localChannel.attr(Server.PROXY_TYPE).get();
         if (Objects.equals(ProxyType.UDP, proxyType)) {
@@ -54,9 +59,23 @@ public class DisconnectedExecutor implements MessageExecutor {
             localChannel.pipeline().fireUserEventTriggered(fireEvent);
             return;
         }
+        if (Objects.equals(ProxyType.HTTP, proxyType)) {
+            String activeChannelId = localChannel.attr(Server.CHANNEL_ID).get();
+            if (activeChannelId != null && !Objects.equals(channelId, activeChannelId)) {
+                return;
+            }
+        }
         localChannelMap.remove(channelId);
         // 先清空隧道绑定，避免本地连接关闭时造成环路
-        localChannel.attr(Server.PROXY).set(null);
+        Channel boundTunnel = localChannel.attr(Server.PROXY).getAndSet(null);
+        if (Objects.equals(ProxyType.SOCKS5, proxyType)
+                || (Objects.equals(ProxyType.HTTP, proxyType) && boundTunnel == null)) {
+            localChannel.pipeline().fireUserEventTriggered(new ChannelEvent(channelId, tunnel, getMessageType()));
+            return;
+        }
+        if (boundTunnel == null) {
+            TrafficStatsCache.recordConnectFailure();
+        }
         // 通道缓冲区里可能还压着慢读者没收走的数据，必须排空后再关，否则尾部被静默丢弃
         ChannelBuffer buffer = localChannel.attr(Server.BUFFER).get();
         if (Objects.nonNull(buffer)) {

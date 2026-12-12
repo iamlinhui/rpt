@@ -7,6 +7,7 @@ import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.bootstrap.Application;
 import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.utils.Attributes.Client;
+import cn.holmes.rpt.client.ClientApplication;
 import cn.holmes.rpt.client.cache.TunnelPool;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
@@ -70,6 +71,14 @@ public class ClientHandler extends SimpleChannelInboundHandler<Message> {
             logger.info("[client] connection to server lost, {}:{}", ConfigHolder.getClientConfig().getServerIp(), ConfigHolder.getClientConfig().getServerPort());
             TunnelPool.getInstance().closeAll();
             Optional.ofNullable(ctx.channel().attr(Client.CHANNELS).get()).ifPresent(this::clear);
+            if (Boolean.TRUE.equals(ctx.channel().attr(Client.AUTH_FATAL).get())) {
+                application.stop();
+                return;
+            }
+            if (Boolean.TRUE.equals(ctx.channel().attr(Client.AUTH_REJECTED).get()) && application instanceof ClientApplication) {
+                ((ClientApplication) application).reconnectAfterAuthRejection();
+                return;
+            }
             application.start(3);
             return;
         }

@@ -30,9 +30,23 @@ public class ServerChannelCache {
     }
 
     public static void remove(List<String> domainList) {
+        if (domainList == null) {
+            return;
+        }
         for (String domain : domainList) {
             SERVER_DOMAIN_CHANNEL_MAP.remove(domain);
             SERVER_DOMAIN_TOKEN.remove(domain);
+        }
+    }
+
+    public static void remove(List<String> domainList, Channel expectedChannel) {
+        if (domainList == null) {
+            return;
+        }
+        for (String domain : domainList) {
+            if (SERVER_DOMAIN_CHANNEL_MAP.remove(domain, expectedChannel)) {
+                SERVER_DOMAIN_TOKEN.remove(domain);
+            }
         }
     }
 }

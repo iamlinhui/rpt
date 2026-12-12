@@ -199,10 +199,15 @@ public final class ChannelBuffer {
         if (closed) {
             return;
         }
+        boolean wrote = false;
         while (target.isWritable() && !pending.isEmpty()) {
             ByteBuf buf = pending.poll();
             bytes -= buf.readableBytes();
-            target.writeAndFlush(buf);
+            target.write(buf);
+            wrote = true;
+        }
+        if (wrote) {
+            target.flush();
         }
         if (closing) {
             // 对端已移除该会话，不再发送背压信号
@@ -216,7 +221,7 @@ public final class ChannelBuffer {
     }
 
     private void doCloseAfterDrain() {
-        if (closed || closing) {
+        if (closed || closing || !target.isOpen()) {
             return;
         }
         closing = true;

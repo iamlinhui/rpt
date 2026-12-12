@@ -5,14 +5,17 @@ import cn.holmes.rpt.base.coder.MessageCodec;
 import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.config.ServerConfig;
 import cn.holmes.rpt.base.handler.IdleCheckHandler;
+import cn.holmes.rpt.base.utils.ResourceUtils;
+import cn.holmes.rpt.base.utils.TransportFactory;
+import cn.holmes.rpt.server.executor.RegisterExecutor;
 import cn.holmes.rpt.server.handler.ServerHandler;
 import cn.holmes.rpt.server.utils.IpCountryFilter;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.ChannelOption;
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
 import io.netty.handler.ipfilter.RuleBasedIpFilter;
@@ -32,8 +35,8 @@ public class ServerApplication extends Application<ServerBootstrap> {
     private static final Logger logger = LoggerFactory.getLogger(ServerApplication.class);
 
     private final ServerBootstrap bootstrap = new ServerBootstrap();
-    private final NioEventLoopGroup serverBossGroup = new NioEventLoopGroup();
-    private final NioEventLoopGroup serverWorkerGroup = new NioEventLoopGroup();
+    private final EventLoopGroup serverBossGroup = TransportFactory.newEventLoopGroup(1);
+    private final EventLoopGroup serverWorkerGroup = TransportFactory.newEventLoopGroup();
     private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
 
     public static void main(String[] args) throws Exception {
@@ -49,7 +52,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
     @Override
     public Application<ServerBootstrap> build() throws IOException {
         SslContext sslContext = buildServerSslContext();
-        bootstrap.group(serverBossGroup, serverWorkerGroup).channel(NioServerSocketChannel.class).childHandler(new ChannelInitializer<SocketChannel>() {
+        bootstrap.group(serverBossGroup, serverWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
 
             @Override
             public void initChannel(SocketChannel ch) throws Exception {
@@ -85,6 +88,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
 
     @Override
     public void stop() {
+        RegisterExecutor.shutdown();
         serverBossGroup.shutdownGracefully();
         serverWorkerGroup.shutdownGracefully();
     }
@@ -99,9 +103,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
         String serverCaPath = Optional.ofNullable(serverConfig.getServerCaPath()).orElse("ca.crt");
         String serverCertPath = Optional.ofNullable(serverConfig.getServerCertPath()).orElse("server.crt");
         String serverKeyPath = Optional.ofNullable(serverConfig.getServerKeyPath()).orElse("pkcs8_server.key");
-        try (InputStream caFile = ClassLoader.getSystemResourceAsStream(serverCaPath);
-             InputStream certFile = ClassLoader.getSystemResourceAsStream(serverCertPath);
-             InputStream keyFile = ClassLoader.getSystemResourceAsStream(serverKeyPath)) {
+        try (InputStream caFile = ResourceUtils.openStream(serverCaPath); InputStream certFile = ResourceUtils.openStream(serverCertPath); InputStream keyFile = ResourceUtils.openStream(serverKeyPath)) {
             return SslContextBuilder.forServer(certFile, keyFile).trustManager(caFile).clientAuth(ClientAuth.REQUIRE).sslProvider(SslProvider.OPENSSL).build();
         }
     }

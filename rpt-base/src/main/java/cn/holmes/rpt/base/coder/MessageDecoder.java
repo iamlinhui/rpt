@@ -8,6 +8,7 @@ import cn.holmes.rpt.base.serialize.api.SerializationType;
 import cn.holmes.rpt.base.utils.Attributes;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.CorruptedFrameException;
 import io.netty.handler.codec.MessageToMessageDecoder;
 
 import java.util.List;
@@ -21,13 +22,22 @@ public class MessageDecoder extends MessageToMessageDecoder<ByteBuf> {
 
     @Override
     protected void decode(ChannelHandlerContext channelHandlerContext, ByteBuf byteBuf, List<Object> list) throws Exception {
-        Message message = new Message();
-        // 4个字节
-        message.setType(MessageType.getInstance(byteBuf.readInt()));
+        if (byteBuf.readableBytes() < 12) {
+            throw new CorruptedFrameException("Message frame too short: " + byteBuf.readableBytes());
+        }
+        MessageType type = MessageType.getInstance(byteBuf.readInt());
         SerializationType serialization = SerializationType.getInstance(byteBuf.readInt());
+        if (type == null || serialization == null) {
+            throw new CorruptedFrameException("Invalid message type or serialization");
+        }
+        int metaByteLength = byteBuf.readInt();
+        if (metaByteLength < 0 || metaByteLength > byteBuf.readableBytes()) {
+            throw new CorruptedFrameException("Invalid meta length: " + metaByteLength);
+        }
+        Message message = new Message();
+        message.setType(type);
         message.setSerialization(serialization);
         channelHandlerContext.channel().attr(Attributes.SERIALIZATION_TYPE).set(serialization);
-        int metaByteLength = byteBuf.readInt();
         if (metaByteLength > 0) {
             byte[] metaByte = new byte[metaByteLength];
             byteBuf.readBytes(metaByte);

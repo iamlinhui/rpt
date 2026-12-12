@@ -9,15 +9,17 @@ import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes;
+import cn.holmes.rpt.base.utils.ResourceUtils;
+import cn.holmes.rpt.base.utils.TransportFactory;
+import cn.holmes.rpt.client.cache.TunnelPool;
+import cn.holmes.rpt.client.executor.ConnectedExecutor;
 import cn.holmes.rpt.client.handler.ClientHandler;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
-import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
 import io.netty.handler.ssl.SslContext;
@@ -30,13 +32,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class ClientApplication extends Application<Bootstrap> {
 
     private static final Logger logger = LoggerFactory.getLogger(ClientApplication.class);
 
     private final Bootstrap bootstrap = new Bootstrap();
-    private final EventLoopGroup clientWorkerGroup = new NioEventLoopGroup();
+    private final EventLoopGroup clientWorkerGroup = TransportFactory.newEventLoopGroup();
+    private final AtomicInteger authBackoff = new AtomicInteger(0);
 
     public static void main(String[] args) throws Exception {
         Application.run(args, new ClientApplication());
@@ -51,7 +55,7 @@ public class ClientApplication extends Application<Bootstrap> {
     @Override
     public Application<Bootstrap> build() throws IOException {
         SslContext sslContext = buildSslContext();
-        bootstrap.group(clientWorkerGroup).channel(NioSocketChannel.class).option(ChannelOption.SO_KEEPALIVE, true).handler(new ChannelInitializer<SocketChannel>() {
+        bootstrap.group(clientWorkerGroup).channel(TransportFactory.socketChannelClass()).option(ChannelOption.TCP_NODELAY, true).option(ChannelOption.SO_KEEPALIVE, true).handler(new ChannelInitializer<SocketChannel>() {
             @Override
             public void initChannel(SocketChannel ch) throws Exception {
                 ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));
@@ -105,8 +109,20 @@ public class ClientApplication extends Application<Bootstrap> {
         });
     }
 
+    public void resetAuthBackoff() {
+        authBackoff.set(0);
+    }
+
+    public void reconnectAfterAuthRejection() {
+        int delay = authBackoff.updateAndGet(prev -> prev <= 0 ? 3 : Math.min(prev * 2, 300));
+        logger.warn("[client] authorization rejected, retrying in {}s", delay);
+        start(delay);
+    }
+
     @Override
     public void stop() {
+        TunnelPool.getInstance().closeAll();
+        ConnectedExecutor.shutdown();
         clientWorkerGroup.shutdownGracefully();
     }
 
@@ -120,7 +136,7 @@ public class ClientApplication extends Application<Bootstrap> {
         String clientCaPath = Optional.ofNullable(clientConfig.getClientCaPath()).orElse("ca.crt");
         String clientCertPath = Optional.ofNullable(clientConfig.getClientCertPath()).orElse("client.crt");
         String clientKeyPath = Optional.ofNullable(clientConfig.getClientKeyPath()).orElse("pkcs8_client.key");
-        try (InputStream certChainFile = ClassLoader.getSystemResourceAsStream(clientCertPath); InputStream keyFile = ClassLoader.getSystemResourceAsStream(clientKeyPath); InputStream rootFile = ClassLoader.getSystemResourceAsStream(clientCaPath)) {
+        try (InputStream certChainFile = ResourceUtils.openStream(clientCertPath); InputStream keyFile = ResourceUtils.openStream(clientKeyPath); InputStream rootFile = ResourceUtils.openStream(clientCaPath)) {
             return SslContextBuilder.forClient().keyManager(certChainFile, keyFile).trustManager(rootFile).endpointIdentificationAlgorithm(null).sslProvider(SslProvider.OPENSSL).build();
         }
     }

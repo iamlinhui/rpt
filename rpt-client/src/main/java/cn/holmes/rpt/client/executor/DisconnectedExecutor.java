@@ -36,7 +36,8 @@ public class DisconnectedExecutor implements MessageExecutor {
         if (Objects.isNull(localChannel)) {
             return;
         }
-        Optional.ofNullable(localChannel.attr(Client.TUNNEL).get()).flatMap(tunnel -> Optional.ofNullable(tunnel.attr(Client.STREAM_SET).get())).ifPresent(streamSet -> streamSet.remove(channelId));
+        Channel boundTunnel = localChannel.attr(Client.TUNNEL).getAndSet(null);
+        Optional.ofNullable(boundTunnel).flatMap(tunnel -> Optional.ofNullable(tunnel.attr(Client.STREAM_SET).get())).ifPresent(streamSet -> streamSet.remove(channelId));
         InetSocketAddress udpTarget = localChannel.attr(Client.UDP_TARGET).getAndSet(null);
         if (udpTarget != null) {
             localChannel.close();

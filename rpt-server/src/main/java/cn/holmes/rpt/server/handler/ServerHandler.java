@@ -93,7 +93,7 @@ public class ServerHandler extends SimpleChannelInboundHandler<Message> {
         Optional.ofNullable(ctx.channel().attr(Server.CHANNELS).getAndSet(null)).ifPresent(this::clear);
         Optional.ofNullable(ctx.channel().attr(Server.TCP_PORT_CHANNEL_FUTURE).getAndSet(null)).ifPresent(this::close);
         Optional.ofNullable(ctx.channel().attr(Server.UDP_PORT_CHANNEL_FUTURE).getAndSet(null)).ifPresent(this::close);
-        Optional.ofNullable(ctx.channel().attr(Server.DOMAIN).getAndSet(null)).ifPresent(ServerChannelCache::remove);
+        Optional.ofNullable(ctx.channel().attr(Server.DOMAIN).getAndSet(null)).ifPresent(domains -> ServerChannelCache.remove(domains, ctx.channel()));
     }
 
     /**
@@ -113,9 +113,11 @@ public class ServerHandler extends SimpleChannelInboundHandler<Message> {
             if (!streamSet.remove(channelId)) {
                 continue;
             }
+            String ruleKey = null;
             if (Objects.nonNull(channelMap)) {
                 Channel localChannel = channelMap.remove(channelId);
                 if (Objects.nonNull(localChannel)) {
+                    ruleKey = localChannel.attr(Server.RULE_KEY).get();
                     if (Objects.equals(localChannel.attr(Server.PROXY_TYPE).get(), ProxyType.UDP)) {
                         // UDP本地通道按端口共享，通知UdpHandler清理该会话状态
                         localChannel.pipeline().fireUserEventTriggered(new ChannelEvent(channelId, tunnel, MessageType.TYPE_DISCONNECTED));
@@ -126,7 +128,7 @@ public class ServerHandler extends SimpleChannelInboundHandler<Message> {
                 }
             }
             if (Objects.nonNull(serverId)) {
-                TrafficStatsCache.decrementProxyChannels(serverId);
+                TrafficStatsCache.onSessionClose(serverId, ruleKey);
             }
         }
     }

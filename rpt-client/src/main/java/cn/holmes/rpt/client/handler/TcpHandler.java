@@ -5,31 +5,36 @@ import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Client;
-import cn.holmes.rpt.client.executor.DataExecutor;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 客户端TCP本地连接处理器
  */
 public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
+    private static final Logger logger = LoggerFactory.getLogger(TcpHandler.class);
+
     private final Channel control;
     private final Channel tunnel;
     private final Meta meta;
+    private final Meta dataMeta;
 
     public TcpHandler(Channel control, Channel tunnel, Meta meta) {
         this.control = control;
         this.tunnel = tunnel;
         this.meta = meta;
+        this.dataMeta = new Meta().setChannelId(meta.getChannelId()).setServerId(meta.getServerId());
     }
 
     /**
@@ -47,15 +52,26 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
+        Map<String, Channel> channelMap = control.attr(Client.CHANNELS).get();
+        Set<String> streamSet = tunnel.attr(Client.STREAM_SET).get();
+        if (!control.isActive() || !tunnel.isActive() || channelMap == null || streamSet == null) {
+            ctx.close();
+            return;
+        }
         ctx.channel().config().setAutoRead(false);
         ctx.channel().attr(Client.TUNNEL).set(tunnel);
         // 供通道级缓冲区回调构造PAUSE/RESUME的Meta
         ctx.channel().attr(Client.CHANNEL_ID).set(meta.getChannelId());
         ctx.channel().attr(Client.SERVER_ID).set(meta.getServerId());
-        tunnel.attr(Client.STREAM_SET).setIfAbsent(ConcurrentHashMap.newKeySet());
-        Set<String> streamSet = tunnel.attr(Client.STREAM_SET).get();
         streamSet.add(meta.getChannelId());
-        control.attr(Client.CHANNELS).get().put(meta.getChannelId(), ctx.channel());
+        channelMap.put(meta.getChannelId(), ctx.channel());
+        if (!control.isActive() || !tunnel.isActive()) {
+            streamSet.remove(meta.getChannelId());
+            channelMap.remove(meta.getChannelId(), ctx.channel());
+            ctx.channel().attr(Client.TUNNEL).set(null);
+            ctx.close();
+            return;
+        }
         send(tunnel, MessageType.TYPE_CONNECTED, Unpooled.EMPTY_BUFFER);
         ctx.channel().config().setAutoRead(true);
     }
@@ -82,10 +98,11 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
             buffer.release();
         }
         ctx.channel().attr(Client.PAUSED).set(null);
-        Optional.ofNullable(control.attr(Client.CHANNELS).get()).ifPresent(channelMap -> channelMap.remove(meta.getChannelId()));
+        Channel activeTunnel = ctx.channel().attr(Client.TUNNEL).getAndSet(null);
+        Optional.ofNullable(control.attr(Client.CHANNELS).get()).ifPresent(channelMap -> channelMap.remove(meta.getChannelId(), ctx.channel()));
         Optional.ofNullable(tunnel.attr(Client.STREAM_SET).get()).ifPresent(streamSet -> streamSet.remove(meta.getChannelId()));
-        if (tunnel.isActive()) {
-            send(tunnel, MessageType.TYPE_DISCONNECTED, Unpooled.EMPTY_BUFFER);
+        if (Objects.nonNull(activeTunnel) && activeTunnel.isActive()) {
+            send(activeTunnel, MessageType.TYPE_DISCONNECTED, Unpooled.EMPTY_BUFFER);
         }
     }
 
@@ -94,10 +111,11 @@ public class TcpHandler extends SimpleChannelInboundHandler<ByteBuf> {
      */
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+        logger.debug("[tcp] local channel error, channelId={}: {}", meta.getChannelId(), cause.getMessage());
         ctx.close();
     }
 
     private void send(Channel tunnel, MessageType type, ByteBuf data) {
-        tunnel.writeAndFlush(new Message(type, meta, data));
+        tunnel.writeAndFlush(new Message(type, dataMeta, data));
     }
 }

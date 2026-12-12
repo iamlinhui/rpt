@@ -6,6 +6,7 @@ import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.utils.Attributes.Server;
 import cn.holmes.rpt.server.cache.ServerChannelCache;
+import cn.holmes.rpt.server.cache.TrafficStatsCache;
 import cn.holmes.rpt.server.handler.ServerHandler;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -41,7 +42,9 @@ public class PauseExecutor implements MessageExecutor {
             return;
         }
         // 标记为通道级暂停，防止隧道级恢复时误覆盖
-        localChannel.attr(Server.PAUSED).set(true);
+        if (!Boolean.TRUE.equals(localChannel.attr(Server.PAUSED).getAndSet(true))) {
+            TrafficStatsCache.recordBackpressure();
+        }
         localChannel.config().setAutoRead(false);
         logger.debug("[pause] channel {} paused by backpressure", message.getMeta().getChannelId());
     }

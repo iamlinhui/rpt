@@ -10,7 +10,7 @@ import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
-import cn.holmes.rpt.server.cache.UdpSessionQuota;
+import cn.holmes.rpt.server.session.UdpSessionQuota;
 import cn.holmes.rpt.server.utils.IpCountryFilter;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -88,6 +88,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
         udpChannel = ctx.channel();
         ctx.channel().attr(Server.PROXY_TYPE).set(ProxyType.UDP);
+        ctx.channel().attr(Server.RULE_KEY).set(TrafficStatsCache.ruleKey(ProxyType.UDP, remoteConfig.getRemotePort(), null));
         ctx.channel().attr(Server.UDP_LAST_ACTIVE).set(new ConcurrentHashMap<>());
         long interval = Math.max(1000L, TimeUnit.SECONDS.toMillis(Math.min(serverConfig.getUdpSessionTimeout(), serverConfig.getUdpConnectTimeout()) / 2));
         timeoutChecker = ctx.channel().eventLoop().scheduleAtFixedRate(this::cleanIdleSessions, interval, interval, TimeUnit.MILLISECONDS);
@@ -107,8 +108,8 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
             bindProxy(channelEvent.getChannelId(), channelEvent.getProxyChannel());
         }
         if (messageType == MessageType.TYPE_DISCONNECTED) {
-            // 代理通道断开，移除会话
-            removeSession(channelEvent.getChannelId());
+            // 代理通道断开，移除会话（无需再回发 TYPE_DISCONNECTED）
+            removeSession(channelEvent.getChannelId(), false);
         }
     }
 
@@ -119,7 +120,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         }
         // 关闭所有代理通道，使客户端能感知断开并回收资源
         for (String channelId : senderAddressMap.keySet()) {
-            removeSession(channelId);
+            removeSession(channelId, true);
         }
     }
 
@@ -140,7 +141,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         }
         ByteBuf data = packet.content();
         ctx.channel().attr(Server.UDP_LAST_ACTIVE).get().put(channelId, System.currentTimeMillis());
-        TrafficStatsCache.recordIn(serverChannel.id().asLongText(), data.readableBytes());
+        TrafficStatsCache.recordIn(serverChannel.id().asLongText(), ctx.channel().attr(Server.RULE_KEY).get(), data.readableBytes());
         if (newSession) {
             // 缓冲数据，等待代理通道建立
             addToBuffer(channelId, data);
@@ -152,7 +153,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         // 已有会话，检查代理通道是否已建立
         Channel proxyChannel = proxyChannelMap.get(channelId);
         if (proxyChannel != null && proxyChannel.isActive()) {
-            sendMessage(proxyChannel, MessageType.TYPE_DATA, data.retainedDuplicate(), channelId);
+            sendMessage(proxyChannel, MessageType.TYPE_DATA, compactCopy(ctx, data), channelId);
         } else {
             // 代理通道尚未建立，缓冲数据
             addToBuffer(channelId, data);
@@ -172,11 +173,18 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
             }
             return;
         }
+        Channel existing = proxyChannelMap.putIfAbsent(channelId, tunnel);
+        if (existing != null && existing != tunnel) {
+            removeProxyBinding(channelId, tunnel);
+            if (tunnel.isActive()) {
+                sendMessage(tunnel, MessageType.TYPE_DISCONNECTED, Unpooled.EMPTY_BUFFER, channelId);
+            }
+            return;
+        }
         // 发送者地址按会话记录在共享的UDP本地通道上
         udpChannel.attr(Server.UDP_SENDERS).setIfAbsent(new ConcurrentHashMap<>());
         Map<String, InetSocketAddress> senders = udpChannel.attr(Server.UDP_SENDERS).get();
         senders.put(channelId, address);
-        proxyChannelMap.put(channelId, tunnel);
         // 刷新缓冲的数据
         PendingPackets buffer = removeBuffer(channelId);
         if (buffer != null) {
@@ -190,7 +198,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
     /**
      * 移除会话
      */
-    private void removeSession(String channelId) {
+    private void removeSession(String channelId, boolean notifyClient) {
         Optional.ofNullable(serverChannel.attr(Server.CHANNELS).get()).ifPresent(channelMap -> channelMap.remove(channelId));
         sessionCreatedMap.remove(channelId);
         InetSocketAddress sender = senderAddressMap.remove(channelId);
@@ -209,7 +217,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         // 通过隧道通知客户端断开该会话，隧道本身保持复用
         if (tunnel != null) {
             removeProxyBinding(channelId, tunnel);
-            if (tunnel.isActive()) {
+            if (notifyClient && tunnel.isActive()) {
                 sendMessage(tunnel, MessageType.TYPE_DISCONNECTED, Unpooled.EMPTY_BUFFER, channelId);
             }
         }
@@ -219,7 +227,8 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         Optional.ofNullable(tunnel.attr(Server.STREAM_SET).get()).ifPresent(streamSet -> {
             // remove返回true才递减，避免与隧道关闭时的清理重复计数。
             if (streamSet.remove(channelId)) {
-                TrafficStatsCache.decrementProxyChannels(serverChannel.id().asLongText());
+                String ruleKey = udpChannel != null ? udpChannel.attr(Server.RULE_KEY).get() : TrafficStatsCache.ruleKey(ProxyType.UDP, remoteConfig.getRemotePort(), null);
+                TrafficStatsCache.onSessionClose(serverChannel.id().asLongText(), ruleKey);
             }
         });
     }
@@ -238,8 +247,11 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
             Channel proxyChannel = proxyChannelMap.get(channelId);
             boolean connectTimedOut = created != null && (proxyChannel == null || !proxyChannel.isActive()) && now - created > TimeUnit.SECONDS.toMillis(serverConfig.getUdpConnectTimeout());
             if (connectTimedOut || now - lastActive > TimeUnit.SECONDS.toMillis(serverConfig.getUdpSessionTimeout())) {
+                if (connectTimedOut) {
+                    TrafficStatsCache.recordConnectFailure();
+                }
                 logger.info("UDP session expired: {}, idle {}s", channelId, TimeUnit.MILLISECONDS.toSeconds(now - lastActive));
-                removeSession(channelId);
+                removeSession(channelId, true);
             }
         }
     }
@@ -303,12 +315,29 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         }
     }
 
+    private static ByteBuf compactCopy(ChannelHandlerContext ctx, ByteBuf data) {
+        int size = data.readableBytes();
+        if (size == 0) {
+            return Unpooled.EMPTY_BUFFER;
+        }
+        // 固定64KB接收缓冲中的小包不直接retain，避免微包钉住整块直接内存
+        if (data.capacity() > Math.max(2048, size * 2)) {
+            ByteBuf copy = ctx.alloc().buffer(size);
+            copy.writeBytes(data, data.readerIndex(), size);
+            return copy;
+        }
+        return data.retainedDuplicate();
+    }
+
     private void sendMessage(Channel target, MessageType type, ByteBuf data, String channelId) {
         if (type == MessageType.TYPE_DATA && !target.isWritable()) {
             data.release();
             return;
         }
-        Meta meta = new Meta(channelId, remoteConfig).setServerId(serverChannel.id().asLongText());
+        Meta meta = (type == MessageType.TYPE_CONNECTED
+                ? new Meta(channelId, remoteConfig)
+                : new Meta().setChannelId(channelId))
+                .setServerId(serverChannel.id().asLongText());
         target.writeAndFlush(new Message(type, meta, data));
     }
 

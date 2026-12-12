@@ -66,7 +66,10 @@ public class IpCountryFilter implements IpFilterRule {
      * 从 {@link ConfigHolder#getServerConfig()} 读取 ipFilterCountry 并初始化白名单。
      * 首次 {@link #matches} 调用时自动触发（lazy init），无需外部显式调用。
      */
-    private void init() {
+    private synchronized void init() {
+        if (initialized) {
+            return;
+        }
         setWhitelist(ConfigHolder.getServerConfig().getIpFilterCountry());
         initialized = true;
     }
