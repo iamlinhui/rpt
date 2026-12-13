@@ -42,10 +42,9 @@ var icoData []byte
 //go:embed icon.png
 var pngData []byte
 
-const (
-	appTitle   = "Reverse Proxy Tool"
-	appVersion = "2.8.3"
-)
+const appTitle = "Reverse Proxy Tool"
+
+var appVersion = "2.8.3"
 
 func main() {
 	app := NewApp()
@@ -136,17 +135,20 @@ func saveDesktopConfig(cfg *DesktopConfig) {
 // ==================== App ====================
 
 type App struct {
-	ctx      context.Context
-	cfg      *DesktopConfig
-	mu       sync.Mutex
-	client   *client.Client
-	running  bool
-	quitting bool
-	done     chan struct{} // signals when Run() goroutine exits
-	trayRun  func()
-	trayEnd  func()
-	logBuf   strings.Builder
-	logMu    sync.Mutex
+	ctx          context.Context
+	cfg          *DesktopConfig
+	mu           sync.Mutex
+	client       *client.Client
+	running      bool
+	quitting     bool
+	done         chan struct{} // signals when Run() goroutine exits
+	trayRun      func()
+	trayEnd      func()
+	logBuf       strings.Builder
+	logMu        sync.Mutex
+	updateMu     sync.Mutex
+	updating     bool
+	updateCancel context.CancelFunc
 }
 
 func NewApp() *App {
@@ -165,6 +167,7 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.CancelUpdate()
 	if a.trayEnd != nil {
 		a.trayEnd()
 	}
@@ -193,10 +196,17 @@ func (a *App) onTrayReady() {
 	systray.SetOnDClick(func(menu systray.IMenu) { showWindow() })
 
 	mShow := systray.AddMenuItem("显示", "显示主窗口")
+	mUpdate := systray.AddMenuItem("检查更新", "检查新版本")
 	systray.AddSeparator()
 	mQuit := systray.AddMenuItem("退出", "退出程序")
 
 	mShow.Click(func() { showWindow() })
+	mUpdate.Click(func() {
+		showWindow()
+		if a.ctx != nil {
+			wr.EventsEmit(a.ctx, "update:check")
+		}
+	})
 	mQuit.Click(func() {
 		a.mu.Lock()
 		a.quitting = true

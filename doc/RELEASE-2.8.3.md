@@ -17,6 +17,8 @@
   新增 `TransportFactory`（自动检测并在可用时启用 `netty-transport-native-epoll`，否则回退 NIO）与 `ResourceUtils`（证书加载优先读取文件系统路径，找不到再回退 classpath 资源）。
 - **UDP 多级配额与待建连超时**（Java 服务端）
   新增 `UdpSessionQuota` 及单端口/全局会话上限、单会话/单端口/全局待建连缓冲上限，以及待建连超时回收机制。
+- **Windows 安装包自动化发布与桌面端检查更新**（GitHub Actions + Go 桌面端）
+  将 [Reverse Proxy Tool.iss](doc/Reverse%20Proxy%20Tool.iss) 纳入 Release 工作流，随发布自动产出 `rpt-desktop-<version>-windows-setup.exe` 安装包（统一安装文件名为 `rpt-desktop.exe` 以支持平滑覆盖升级并保留配置）；桌面端新增启动静默检查、顶栏/托盘/关于页手动检查更新、更新日志展示、分块进度下载与分平台安装引导（Windows Inno Setup 自动静默升级并重启、macOS 打开 DMG、Linux 原子替换重启）。
 
 ## 🔒 安全加固
 

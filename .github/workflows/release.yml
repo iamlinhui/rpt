@@ -115,13 +115,54 @@ jobs:
 
       - name: Build Desktop (Windows)
         working-directory: rpt-desktop-go
-        run: wails build -clean -s -o rpt-desktop.exe
+        run: wails build -clean -s -ldflags "-X main.appVersion=${{ github.event.inputs.version }}" -o rpt-desktop.exe
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup -y
+              $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+              if ($cmd) {
+                $iscc = $cmd.Source
+              }
+            }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found after installing Inno Setup"
+          }
+
+          $isccDir = Split-Path -Parent $iscc
+          $langPath = Join-Path $isccDir "Languages\ChineseSimplified.isl"
+          if (Test-Path $langPath) {
+            $langFile = "compiler:Languages\ChineseSimplified.isl"
+          } else {
+            New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+            $langFile = (Resolve-Path "dist").Path + "\ChineseSimplified.isl"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl" -OutFile $langFile
+          }
+
+          & $iscc "/DMyAppVersion=${{ github.event.inputs.version }}" "/DMyLangFile=$langFile" "doc\Reverse Proxy Tool.iss"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
           path: rpt-desktop-go/build/bin/rpt-desktop.exe
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-setup
+          path: dist/rpt-desktop-*-windows-setup.exe
 
   # ============== Wails Desktop (Linux) ==============
   build-desktop-linux:
@@ -145,7 +186,7 @@ jobs:
 
       - name: Build Desktop (Linux)
         working-directory: rpt-desktop-go
-        run: wails build -clean -s -o rpt-desktop
+        run: wails build -clean -s -ldflags "-X main.appVersion=${{ github.event.inputs.version }}" -o rpt-desktop
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -176,7 +217,7 @@ jobs:
 
       - name: Build Desktop (macOS ${{ matrix.arch }})
         working-directory: rpt-desktop-go
-        run: wails build -clean -s -platform ${{ matrix.platform }}
+        run: wails build -clean -s -ldflags "-X main.appVersion=${{ github.event.inputs.version }}" -platform ${{ matrix.platform }}
 
       - name: Create DMG
         working-directory: rpt-desktop-go/build/bin
@@ -259,6 +300,7 @@ jobs:
 
           # Desktop
           cp artifacts/desktop-windows/* release/rpt-desktop-${VERSION}-windows.exe
+          cp artifacts/desktop-windows-setup/* release/rpt-desktop-${VERSION}-windows-setup.exe
           cp artifacts/desktop-linux/* release/rpt-desktop-${VERSION}-linux
           cp artifacts/desktop-macos-amd64/* release/rpt-desktop-${VERSION}-macos-amd64.dmg
           cp artifacts/desktop-macos-arm64/* release/rpt-desktop-${VERSION}-macos-arm64.dmg

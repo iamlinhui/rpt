@@ -196,6 +196,23 @@ select.form-in:focus{background:var(--surface) var(--chevron) no-repeat right 11
 .toast.ok svg{color:var(--success)}
 .toast.err svg{color:var(--danger)}
 .toast.info svg{color:var(--primary)}
+
+/* ==================== Update ==================== */
+.update-btn{position:relative}
+.update-dot{position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--danger);box-shadow:0 0 0 2px var(--surface);display:none}
+.update-btn.has-update .update-dot{display:block}
+.update-ver-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.ver-pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);font-family:"Cascadia Code","SF Mono","Consolas",monospace}
+.ver-pill.new{background:var(--primary-soft);border-color:rgba(79,124,255,.35);color:var(--primary)}
+.update-meta{font-size:12px;color:var(--text-3);margin-bottom:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.update-notes{max-height:190px;overflow-y:auto;padding:10px 12px;border-radius:var(--r-sm);background:var(--surface-2);border:1px solid var(--border);font-family:inherit;font-size:12.5px;line-height:1.6;color:var(--text);white-space:pre-wrap;word-break:break-word;user-select:text}
+.update-progress{margin-top:12px;display:none}
+.update-progress.show{display:block}
+.update-progress-hd{display:flex;justify-content:space-between;font-size:12px;color:var(--text-2);margin-bottom:6px}
+.progress-track{height:8px;border-radius:999px;background:var(--surface-3);overflow:hidden}
+.progress-fill{height:100%;width:0%;background:var(--primary);border-radius:999px;transition:width .15s ease}
+.update-progress-ft{display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-3);margin-top:5px;font-variant-numeric:tabular-nums}
+.btn:disabled{opacity:.55;cursor:not-allowed;transform:none}
 </style>
 </head>
 <body data-theme="light">
@@ -216,6 +233,10 @@ select.form-in:focus{background:var(--surface) var(--chevron) no-repeat right 11
     </button>
   </div>
   <div class="spacer"></div>
+  <button class="btn-icon update-btn" id="updateBtn" onclick="onUpdateBtnClick()" title="检查更新">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+    <span class="update-dot" id="updateDot"></span>
+  </button>
   <button class="btn-icon" id="themeBtn" onclick="toggleTheme()" title="切换主题"></button>
   <button class="btn-icon" onclick="showAbout()" title="关于">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
@@ -300,6 +321,7 @@ select.form-in:focus{background:var(--surface) var(--chevron) no-repeat right 11
 <script>
 const go = window.go.main.App;
 let cfg = [], started = false, ctxIdx = -1, _srvInfo = null, modalOkHandler = null;
+let latestUpdateInfo = null, updateDownloading = false, checkingUpdate = false;
 
 // ==================== Icons ====================
 const ICO = {
@@ -328,6 +350,11 @@ async function init() {
   cfg = c.config || [];
   render();
   startLogPolling();
+  if (window.runtime && window.runtime.EventsOn) {
+    window.runtime.EventsOn('update:progress', onUpdateProgress);
+    window.runtime.EventsOn('update:check', () => checkUpdate(false));
+  }
+  setTimeout(() => checkUpdate(true), 2000);
 }
 
 // ==================== Toast ====================
@@ -548,7 +575,14 @@ function showModal(title, body, onOk, hideCancel, icon) {
   modalOkHandler = onOk || closeModal;
   document.getElementById('mOk').onclick = () => modalOkHandler && modalOkHandler();
 }
-function closeModal() { document.getElementById('mc').innerHTML = ''; modalOkHandler = null; }
+function closeModal() {
+  if (updateDownloading) {
+    updateDownloading = false;
+    try { go.CancelUpdate(); } catch(e) {}
+  }
+  document.getElementById('mc').innerHTML = '';
+  modalOkHandler = null;
+}
 document.addEventListener('keydown', e => {
   if (!document.getElementById('mc').innerHTML) return;
   if (e.key === 'Escape') closeModal();
@@ -652,14 +686,182 @@ async function pickFile(inputId, title) {
   if (f) document.getElementById(inputId).value = f;
 }
 
-// ==================== About ====================
+// ==================== About & Update ====================
 async function showAbout() {
   const ver = await go.GetVersion();
   showModal('关于', `<div style="text-align:center;padding:14px 0 4px">
     <div style="font-size:19px;font-weight:700;margin-bottom:4px">Reverse Proxy Tool</div>
     <div style="color:var(--text-2);margin-bottom:14px;font-size:13px">Version ${escapeHtml(ver)}</div>
+    <div style="margin-bottom:14px"><button class="btn btn-sm" onclick="closeModal();checkUpdate(false)">检查更新</button></div>
     <div><a href="#" onclick="go.OpenURL('https://github.com/iamlinhui/rpt');return false" style="color:var(--primary);cursor:pointer;font-size:13px">github.com/iamlinhui/rpt</a></div>
     <div style="color:var(--text-3);margin-top:14px;font-size:12px">Powered By Lynn</div></div>`, closeModal, true, ICO.info);
+}
+
+function formatBytes(n) {
+  if (!n || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0, val = n;
+  while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
+  return (idx === 0 ? val : val.toFixed(1)) + ' ' + units[idx];
+}
+
+function onUpdateBtnClick() {
+  if (latestUpdateInfo && latestUpdateInfo.hasUpdate) {
+    showUpdateModal(latestUpdateInfo);
+    return;
+  }
+  checkUpdate(false);
+}
+
+async function checkUpdate(silent = false) {
+  if (checkingUpdate) return;
+  checkingUpdate = true;
+  if (!silent) toast('正在检查更新...', 'info', 1500);
+  try {
+    const info = await go.CheckUpdate();
+    if (!info) return;
+    if (info.error) {
+      if (!silent) {
+        const safeUrl = escapeHtml(info.releaseUrl || 'https://github.com/iamlinhui/rpt/releases');
+        showTip(`${escapeHtml(info.error)}<br><a href="#" onclick="go.OpenURL('${safeUrl}');return false" style="color:var(--primary);display:inline-block;margin-top:8px">前往 Releases 页面查看</a>`);
+      }
+      return;
+    }
+    const btn = document.getElementById('updateBtn');
+    if (info.hasUpdate) {
+      latestUpdateInfo = info;
+      btn.classList.add('has-update');
+      btn.title = '发现新版本 v' + info.latestVersion;
+      if (silent) {
+        toast('发现新版本 v' + escapeHtml(info.latestVersion) + '，点击右上角更新图标查看', 'info', 4200);
+      } else {
+        showUpdateModal(info);
+      }
+    } else {
+      latestUpdateInfo = null;
+      btn.classList.remove('has-update');
+      btn.title = '检查更新';
+      if (!silent) {
+        toast('当前已是最新版本 v' + escapeHtml(info.currentVersion), 'ok');
+      }
+    }
+  } catch (e) {
+    if (!silent) toast('检查更新失败', 'err');
+  } finally {
+    checkingUpdate = false;
+  }
+}
+
+function showUpdateModal(info) {
+  const pubDate = info.publishedAt ? info.publishedAt.slice(0, 10) : '';
+  const assetMeta = info.assetName
+    ? `${escapeHtml(info.assetName)}${info.assetSize > 0 ? ' (' + formatBytes(info.assetSize) + ')' : ''}`
+    : '未匹配当前系统安装包，请前往浏览器下载';
+  const safeReleaseUrl = escapeHtml(info.releaseUrl || 'https://github.com/iamlinhui/rpt/releases');
+  const notes = escapeHtml((info.releaseNotes || '').trim() || '暂无更新说明');
+
+  document.getElementById('mc').innerHTML = `<div class="modal-mask">
+    <div class="modal" style="width:520px">
+      <div class="modal-hd"><div class="title">${ICO.info}发现新版本</div>
+        <button class="modal-close" onclick="closeModal()">${ICO.close}</button></div>
+      <div class="modal-bd">
+        <div class="update-ver-row">
+          <span class="ver-pill">v${escapeHtml(info.currentVersion)}</span>
+          <span class="muted">→</span>
+          <span class="ver-pill new">v${escapeHtml(info.latestVersion)}</span>
+          ${pubDate ? `<span class="muted" style="font-size:12px;margin-left:auto">发布于 ${escapeHtml(pubDate)}</span>` : ''}
+        </div>
+        <div class="update-meta"><span>${assetMeta}</span></div>
+        <pre class="update-notes">${notes}</pre>
+        <div class="update-progress" id="updateProgressBox">
+          <div class="update-progress-hd">
+            <span id="updateStatusText">准备下载...</span>
+            <span id="updatePercentText">0%</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" id="updateFill"></div></div>
+          <div class="update-progress-ft">
+            <span id="updateBytesText">0 B</span>
+            <span></span>
+          </div>
+        </div>
+        <div class="form-err" id="formErrMsg" style="margin-top:10px"></div>
+      </div>
+      <div class="modal-ft">
+        <button class="btn" onclick="go.OpenURL('${safeReleaseUrl}')">浏览器下载</button>
+        <button class="btn" id="updCancelBtn" onclick="closeModal()">稍后再说</button>
+        ${info.assetUrl ? `<button class="btn btn-p" id="updInstallBtn">下载并安装</button>` : ''}
+      </div>
+    </div></div>`;
+  modalOkHandler = null;
+
+  const installBtn = document.getElementById('updInstallBtn');
+  if (installBtn) {
+    installBtn.onclick = () => startInstallUpdate(info);
+  }
+}
+
+async function startInstallUpdate(info) {
+  if (updateDownloading) return;
+  updateDownloading = true;
+  const installBtn = document.getElementById('updInstallBtn');
+  const cancelBtn = document.getElementById('updCancelBtn');
+  const box = document.getElementById('updateProgressBox');
+  const errEl = document.getElementById('formErrMsg');
+  if (errEl) { errEl.classList.remove('show'); errEl.textContent = ''; }
+  if (box) box.classList.add('show');
+  if (installBtn) { installBtn.disabled = true; installBtn.textContent = '下载中…'; }
+  if (cancelBtn) {
+    cancelBtn.textContent = '取消下载';
+    cancelBtn.onclick = () => {
+      cancelBtn.disabled = true;
+      go.CancelUpdate();
+    };
+  }
+
+  const err = await go.DownloadAndInstallUpdate(info.assetUrl, info.assetName, info.assetSize || 0);
+  updateDownloading = false;
+  if (err && err !== '已取消更新') {
+    showFormErr(err);
+    if (installBtn) { installBtn.disabled = false; installBtn.textContent = '重试安装'; }
+    if (cancelBtn) { cancelBtn.disabled = false; cancelBtn.textContent = '关闭'; cancelBtn.onclick = closeModal; }
+  } else if (err === '已取消更新') {
+    closeModal();
+    toast('已取消更新', 'info');
+  }
+}
+
+function onUpdateProgress(p) {
+  if (!p) return;
+  const box = document.getElementById('updateProgressBox');
+  const statusEl = document.getElementById('updateStatusText');
+  const pctEl = document.getElementById('updatePercentText');
+  const fillEl = document.getElementById('updateFill');
+  const bytesEl = document.getElementById('updateBytesText');
+  const installBtn = document.getElementById('updInstallBtn');
+  const cancelBtn = document.getElementById('updCancelBtn');
+
+  if (box) box.classList.add('show');
+  const pct = Math.max(0, Math.min(100, p.percent || 0));
+  if (fillEl) fillEl.style.width = pct + '%';
+  if (pctEl) pctEl.textContent = pct + '%';
+  if (statusEl && p.message) statusEl.textContent = p.message;
+  if (bytesEl && p.stage === 'downloading') {
+    const totalStr = p.total > 0 ? formatBytes(p.total) : '未知大小';
+    bytesEl.textContent = `${formatBytes(p.downloaded || 0)} / ${totalStr}`;
+  }
+
+  if (p.stage === 'installing' || p.stage === 'done') {
+    updateDownloading = false;
+    if (fillEl) fillEl.style.width = '100%';
+    if (pctEl) pctEl.textContent = '100%';
+    if (installBtn) { installBtn.disabled = true; installBtn.textContent = p.stage === 'installing' ? '正在安装…' : '已完成'; }
+    if (cancelBtn) { cancelBtn.disabled = false; cancelBtn.textContent = '关闭'; cancelBtn.onclick = closeModal; }
+  } else if (p.stage === 'canceled') {
+    updateDownloading = false;
+  } else if (p.stage === 'error') {
+    updateDownloading = false;
+    if (p.message) showFormErr(p.message);
+  }
 }
 
 window.addEventListener('DOMContentLoaded', init);
