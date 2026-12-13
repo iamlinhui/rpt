@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+<rect x="0" y="0" width="820" height="440" fill="#ffffff"/>
+<text x="78" y="30" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="19" font-weight="bold" fill="#1a1a1a">UDP 并发丢包率:frp vs RPT 2.8.3 (%%)</text>
+<text x="78" y="48" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#888888">frp 高并发为整流失败而非丢包(重试 3 次仍失败); RPT 为共享隧道</text>
+<line x1="78" y1="378.0" x2="794" y2="378.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="70" y="382.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666" text-anchor="end">0</text>
+<line x1="78" y1="294.2" x2="794" y2="294.2" stroke="#e5e5e5" stroke-width="1"/>
+<text x="70" y="298.2" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666" text-anchor="end">18</text>
+<line x1="78" y1="215.0" x2="794" y2="215.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="70" y="219.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666" text-anchor="end">35</text>
+<line x1="78" y1="135.8" x2="794" y2="135.8" stroke="#e5e5e5" stroke-width="1"/>
+<text x="70" y="139.8" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666" text-anchor="end">52</text>
+<line x1="78" y1="52.0" x2="794" y2="52.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="70" y="56.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666" text-anchor="end">70</text>
+<text x="28" y="215.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#444" transform="rotate(-90 28 215.0)" text-anchor="middle">丢包率 %%</text>
+<line x1="78" y1="52" x2="78" y2="378" stroke="#999" stroke-width="1"/>
+<text x="197.33333333333331" y="400" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333" text-anchor="middle">4 并发</text>
+<rect x="113.7" y="378.0" width="52.7" height="0.0" fill="#e74c3c" rx="2"/>
+<text x="140.1" y="373.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#333" text-anchor="middle">0.00</text>
+<rect x="171.0" y="268.3" width="52.7" height="109.7" fill="#3498db" rx="2"/>
+<text x="197.3" y="263.3" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#333" text-anchor="middle">23.56</text>
+<rect x="228.3" y="376.3" width="52.7" height="1.7" fill="#27ae60" rx="2"/>
+<text x="254.6" y="371.3" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#333" text-anchor="middle">0.37</text>
+<text x="435.99999999999994" y="400" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333" text-anchor="middle">8 并发</text>
+<text x="435.99999999999994" y="372" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#999" text-anchor="middle">未测</text>
+<rect x="409.7" y="200.4" width="52.7" height="177.6" fill="#3498db" rx="2"/>
+<text x="436.0" y="195.4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#333" text-anchor="middle">38.13</text>
+<rect x="466.9" y="257.0" width="52.7" height="121.0" fill="#27ae60" rx="2"/>
+<text x="493.3" y="252.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#333" text-anchor="middle">25.99</text>
+<text x="674.6666666666666" y="400" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333" text-anchor="middle">12 并发</text>
+<text x="674.6666666666666" y="372" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#999" text-anchor="middle">未测</text>
+<rect x="648.3" y="101.3" width="52.7" height="276.7" fill="#3498db" rx="2"/>
+<text x="674.7" y="96.3" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#333" text-anchor="middle">59.41</text>
+<rect x="705.6" y="325.7" width="52.7" height="52.3" fill="#27ae60" rx="2"/>
+<text x="731.9" y="320.7" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" fill="#333" text-anchor="middle">11.23</text>
+<rect x="78" y="416" width="12" height="12" fill="#e74c3c" rx="2"/>
+<text x="95" y="426" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333">frp</text>
+<rect x="148" y="416" width="12" height="12" fill="#3498db" rx="2"/>
+<text x="165" y="426" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333">RPT Go t4</text>
+<rect x="296" y="416" width="12" height="12" fill="#27ae60" rx="2"/>
+<text x="313" y="426" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333">RPT Java t4</text>
+</svg>

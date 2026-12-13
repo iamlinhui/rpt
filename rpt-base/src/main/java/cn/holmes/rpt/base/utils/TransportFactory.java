@@ -63,8 +63,7 @@ public final class TransportFactory {
             if (!Boolean.TRUE.equals(Class.forName("io.netty.channel.epoll.Epoll").getMethod("isAvailable").invoke(null))) {
                 return NIO;
             }
-            Constructor<? extends EventLoopGroup> ctor = loadClass("io.netty.channel.epoll.EpollEventLoopGroup", EventLoopGroup.class)
-                .getConstructor(int.class);
+            Constructor<? extends EventLoopGroup> ctor = loadClass("io.netty.channel.epoll.EpollEventLoopGroup", EventLoopGroup.class).getConstructor(int.class);
             Transport epoll = new Transport(
                 "epoll",
                 threads -> instantiate(ctor, threads),
