@@ -144,7 +144,7 @@ jobs:
           } else {
             New-Item -ItemType Directory -Force -Path "dist" | Out-Null
             $langFile = (Resolve-Path "dist").Path + "\ChineseSimplified.isl"
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl" -OutFile $langFile
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/refs/heads/main/Files/Languages/ChineseSimplified.isl" -OutFile $langFile
           }
 
           & $iscc "/DMyAppVersion=${{ github.event.inputs.version }}" "/DMyLangFile=$langFile" "doc\Reverse Proxy Tool.iss"
