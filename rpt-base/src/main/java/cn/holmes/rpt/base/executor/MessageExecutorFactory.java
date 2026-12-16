@@ -23,4 +23,12 @@ public class MessageExecutorFactory {
         }
         return MESSAGE_EXECUTOR_MAP.get(messageType);
     }
+
+    @SuppressWarnings("unchecked")
+    public static <T> T getExecutor(MessageType messageType) {
+        if (messageType == null) {
+            return null;
+        }
+        return (T) MESSAGE_EXECUTOR_MAP.get(messageType);
+    }
 }

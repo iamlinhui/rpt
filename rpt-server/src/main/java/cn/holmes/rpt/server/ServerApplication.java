@@ -4,7 +4,10 @@ import cn.holmes.rpt.base.bootstrap.Application;
 import cn.holmes.rpt.base.coder.MessageCodec;
 import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.config.ServerConfig;
+import cn.holmes.rpt.base.executor.MessageExecutor;
+import cn.holmes.rpt.base.executor.MessageExecutorFactory;
 import cn.holmes.rpt.base.handler.IdleCheckHandler;
+import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.utils.ResourceUtils;
 import cn.holmes.rpt.base.utils.TransportFactory;
 import cn.holmes.rpt.server.executor.RegisterExecutor;
@@ -88,7 +91,8 @@ public class ServerApplication extends Application<ServerBootstrap> {
 
     @Override
     public void stop() {
-        RegisterExecutor.shutdown();
+        RegisterExecutor executor = MessageExecutorFactory.getExecutor(MessageType.TYPE_REGISTER);
+        executor.shutdown();
         serverBossGroup.shutdownGracefully();
         serverWorkerGroup.shutdownGracefully();
     }
