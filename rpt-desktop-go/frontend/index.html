@@ -13,6 +13,7 @@
   --success:#22c55e;--success-soft:rgba(34,197,94,.12);
   --danger:#ef4444;--danger-soft:rgba(239,68,68,.10);
   --warning:#f59e0b;
+  --warning-soft:rgba(245,158,11,.14);
   --tag-tcp-bg:#e8f1ff;--tag-tcp-fg:#2563eb;
   --tag-udp-bg:#fff3e6;--tag-udp-fg:#ea8a0f;
   --tag-http-bg:#e9f9ee;--tag-http-fg:#16a34a;
@@ -31,6 +32,7 @@ body[data-theme="dark"]{
   --primary:#5b85ff;--primary-h:#7c9fff;--primary-soft:rgba(91,133,255,.18);
   --success:#3bdc6e;--success-soft:rgba(59,220,110,.14);
   --danger:#f56c6c;--danger-soft:rgba(245,108,108,.14);
+  --warning-soft:rgba(245,158,11,.16);
   --tag-tcp-bg:rgba(37,99,233,.18);--tag-tcp-fg:#7aa8ff;
   --tag-udp-bg:rgba(234,138,15,.18);--tag-udp-fg:#fbb365;
   --tag-http-bg:rgba(22,163,74,.18);--tag-http-fg:#5fd684;
@@ -68,6 +70,11 @@ button{font-family:inherit}
 .btn-segment svg{width:14px;height:14px;flex-shrink:0}
 .btn-segment.running{color:var(--danger)}
 .btn-segment.running svg{color:var(--danger)}
+.btn-segment:disabled{opacity:.45;cursor:not-allowed}
+.btn-segment:disabled:hover{background:transparent;color:var(--text)}
+.restart-btn{position:relative}
+.restart-dot{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--warning);box-shadow:0 0 0 2px var(--surface);display:none}
+.restart-btn.needs-restart .restart-dot{display:block}
 
 /* status pill */
 .status-pill{display:inline-flex;align-items:center;gap:8px;padding:6px 13px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px;color:var(--text-2);transition:all .2s}
@@ -77,6 +84,9 @@ button{font-family:inherit}
 .status-pill.on .dot::after{content:'';position:absolute;inset:-3px;border-radius:50%;background:var(--success);opacity:.35;animation:pulse 1.8s ease-out infinite}
 @keyframes pulse{0%{transform:scale(1);opacity:.35}70%{transform:scale(2.2);opacity:0}100%{opacity:0}}
 .status-pill .srv{color:var(--text-3);font-variant-numeric:tabular-nums}
+.status-pill.pending{background:var(--warning-soft);border-color:rgba(245,158,11,.4);color:var(--warning)}
+.status-pill.pending .dot{background:var(--warning)}
+.status-pill.pending .dot::after{content:'';position:absolute;inset:-3px;border-radius:50%;background:var(--warning);opacity:.4;animation:pulse 1.8s ease-out infinite}
 
 /* ==================== Content ==================== */
 .content{flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0;padding:14px}
@@ -231,6 +241,11 @@ select.form-in:focus{background:var(--surface) var(--chevron) no-repeat right 11
       <svg id="startIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
       <span id="startLabel">开启</span>
     </button>
+    <button class="btn-segment restart-btn" id="restartBtn" onclick="restartConn()" title="重启连接（应用最新配置）" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+      <span id="restartLabel">重启</span>
+      <span class="restart-dot" id="restartDot"></span>
+    </button>
   </div>
   <div class="spacer"></div>
   <button class="btn-icon update-btn" id="updateBtn" onclick="onUpdateBtnClick()" title="检查更新">
@@ -320,7 +335,7 @@ select.form-in:focus{background:var(--surface) var(--chevron) no-repeat right 11
 
 <script>
 const go = window.go.main.App;
-let cfg = [], started = false, ctxIdx = -1, _srvInfo = null, modalOkHandler = null;
+let cfg = [], started = false, pending = false, ctxIdx = -1, _srvInfo = null, modalOkHandler = null;
 let latestUpdateInfo = null, updateDownloading = false, checkingUpdate = false;
 
 // ==================== Icons ====================
@@ -350,6 +365,7 @@ async function init() {
   cfg = c.config || [];
   render();
   startLogPolling();
+  updatePendingState();
   if (window.runtime && window.runtime.EventsOn) {
     window.runtime.EventsOn('update:progress', onUpdateProgress);
     window.runtime.EventsOn('update:check', () => checkUpdate(false));
@@ -392,6 +408,7 @@ async function pollLogs() {
   if (polling) return;
   polling = true;
   try {
+    updatePendingState();
     const s = await go.GetLogs();
     if (!s) return;
     const lines = s.split('\n').filter(l => l);
@@ -400,6 +417,22 @@ async function pollLogs() {
     while (logLines.length > MAX_LOG_LINES) logLines.shift();
     renderLog();
   } finally { polling = false; }
+}
+
+// ==================== Pending restart ====================
+async function updatePendingState() {
+  try {
+    setPendingUI(!!(await go.IsConfigPending()));
+  } catch (e) {}
+}
+function setPendingUI(on) {
+  pending = !!on;
+  renderStatus();
+  const rBtn = document.getElementById('restartBtn');
+  if (rBtn) {
+    rBtn.classList.toggle('needs-restart', pending);
+    rBtn.title = pending ? '重启连接（有待生效的配置修改）' : '重启连接（应用最新配置）';
+  }
 }
 
 function renderLog() {
@@ -498,7 +531,6 @@ function selectRow(i){ ctxIdx = (ctxIdx===i?-1:i); render(); }
 
 function showTableCtx(e, i) {
   e.preventDefault();
-  if (started) { showTip('请先关闭连接'); return; }
   ctxIdx = i; render();
   const m = document.getElementById('tableCtx');
   m.style.display = 'block';
@@ -517,7 +549,8 @@ async function deleteRow(i) {
     await go.DeleteProxyConfig(i);
     cfg.splice(i, 1);
     ctxIdx = -1; render();
-    toast('配置已删除', 'ok');
+    updatePendingState();
+    toast('配置已删除' + (started ? '，重启连接后生效' : ''), 'ok');
   });
 }
 
@@ -530,38 +563,74 @@ async function copyText(t) {
 }
 
 // ==================== Connection ====================
-async function toggleConn() {
-  const btn = document.getElementById('startBtn');
+function renderStatus() {
   const pill = document.getElementById('statusPill');
   const txt = document.getElementById('statusText');
-  if (started) {
-    await go.Stop();
-    started = false;
-    document.getElementById('startIcon').innerHTML = ICO.play;
-    document.getElementById('startLabel').textContent = '开启';
-    btn.classList.remove('running');
+  if (!started) {
     pill.className = 'status-pill';
     txt.textContent = '已停止';
     pill.querySelector('.srv')?.remove();
+    return;
+  }
+  pill.className = 'status-pill on' + (pending ? ' pending' : '');
+  txt.textContent = pending ? '运行中 · 待生效' : '运行中';
+}
+function setConnUI(on) {
+  started = on;
+  document.getElementById('startIcon').innerHTML = on ? ICO.stop : ICO.play;
+  document.getElementById('startLabel').textContent = on ? '关闭' : '开启';
+  document.getElementById('startBtn').classList.toggle('running', on);
+  const r = document.getElementById('restartBtn');
+  if (r) r.disabled = !on;
+  renderStatus();
+  updatePendingState();
+}
+async function syncSrvInfo() {
+  try { const c = await go.GetConfig(); _srvInfo = c.serverIp + ':' + c.serverPort; } catch(e) { return; }
+  if (!_srvInfo) return;
+  const pill = document.getElementById('statusPill');
+  let s = pill.querySelector('.srv');
+  if (!s) { s = document.createElement('span'); s.className = 'srv'; pill.appendChild(s); }
+  s.textContent = _srvInfo;
+}
+async function toggleConn() {
+  if (started) {
+    await go.Stop();
+    setConnUI(false);
   } else {
     const err = await go.Start();
     if (err) { showTip(err); return; }
-    started = true;
-    document.getElementById('startIcon').innerHTML = ICO.stop;
-    document.getElementById('startLabel').textContent = '关闭';
-    btn.classList.add('running');
-    pill.className = 'status-pill on';
-    txt.textContent = '运行中';
-    await refreshSrvInfo();
-    if (_srvInfo) {
-      const s = document.createElement('span');
-      s.className = 'srv';
-      s.textContent = _srvInfo;
-      pill.appendChild(s);
-    }
+    setConnUI(true);
+    syncSrvInfo();
   }
 }
-async function refreshSrvInfo() { try { const c = await go.GetConfig(); _srvInfo = c.serverIp + ':' + c.serverPort; } catch(e){} }
+async function restartConn() {
+  if (!started) return;
+  const rBtn = document.getElementById('restartBtn');
+  const sBtn = document.getElementById('startBtn');
+  const rLbl = document.getElementById('restartLabel');
+  rBtn.disabled = true;
+  sBtn.disabled = true;
+  rLbl.textContent = '重启中…';
+  try {
+    const err = await go.Restart();
+    if (err) {
+      setConnUI(false);
+      showTip(err);
+    } else {
+      syncSrvInfo();
+      updatePendingState();
+      toast('已重启，新配置已生效', 'ok');
+    }
+  } catch (e) {
+    setConnUI(false);
+    showTip('重启失败: ' + e);
+  } finally {
+    sBtn.disabled = false;
+    rBtn.disabled = !started;
+    rLbl.textContent = '重启';
+  }
+}
 
 // ==================== Modal ====================
 function showModal(title, body, onOk, hideCancel, icon) {
@@ -639,24 +708,26 @@ function gfv() {
     domain: document.getElementById('f_dm').value, token: document.getElementById('f_tk').value, description: document.getElementById('f_ds').value };
 }
 
+const runningHint = () => started ? '<div class="form-hint" style="margin:0 0 12px;color:var(--warning)">⚠ 连接运行中：保存后需重启连接才能生效</div>' : '';
+
 function showAddDialog() {
-  if (started) { showTip('请先关闭连接'); return; }
-  showModal('新增映射配置', proxyForm({proxyType:'TCP',localIp:'127.0.0.1'}), async () => {
+  showModal('新增映射配置', runningHint() + proxyForm({proxyType:'TCP',localIp:'127.0.0.1'}), async () => {
     const v = gfv();
     const err = await go.AddProxyConfig(v.proxyType, v.localIp, v.localPort, v.remotePort, v.domain, v.token, v.description);
     if (err) { showFormErr(err); return; }
     cfg.push(v); render(); closeModal();
-    toast('配置已添加', 'ok');
+    updatePendingState();
+    toast('配置已添加' + (started ? '，重启连接后生效' : ''), 'ok');
   }, false, ICO.edit);
 }
 function showEditDialog(idx) {
-  if (started) { showTip('请先关闭连接'); return; }
-  showModal('修改映射配置', proxyForm(cfg[idx]), async () => {
+  showModal('修改映射配置', runningHint() + proxyForm(cfg[idx]), async () => {
     const v = gfv();
     const err = await go.UpdateProxyConfig(idx, v.proxyType, v.localIp, v.localPort, v.remotePort, v.domain, v.token, v.description);
     if (err) { showFormErr(err); return; }
     cfg[idx] = v; render(); closeModal();
-    toast('配置已更新', 'ok');
+    updatePendingState();
+    toast('配置已更新' + (started ? '，重启连接后生效' : ''), 'ok');
   }, false, ICO.edit);
 }
 
@@ -670,15 +741,17 @@ async function showServerDialog() {
     <div class="form-row"><span class="form-lb">连接秘钥<span class="form-req">*</span></span><input class="form-in" id="s_key" value="${escapeHtml(c.clientKey||'')}"></div>
     <div class="form-row"><span class="form-lb">证书文件</span><div class="file-row"><input class="form-in" id="s_cert" value="${escapeHtml(c.certFile)}"><button class="btn btn-sm" onclick="pickFile('s_cert','选择证书文件')">选择</button></div></div>
     <div class="form-row"><span class="form-lb">密钥文件</span><div class="file-row"><input class="form-in" id="s_keyf" value="${escapeHtml(c.keyFile)}"><button class="btn btn-sm" onclick="pickFile('s_keyf','选择密钥文件')">选择</button></div></div>
-    <div class="form-row"><span class="form-lb">CA文件</span><div class="file-row"><input class="form-in" id="s_ca" value="${escapeHtml(c.caFile)}"><button class="btn btn-sm" onclick="pickFile('s_ca','选择CA文件')">选择</button></div></div>`,
+    <div class="form-row"><span class="form-lb">CA文件</span><div class="file-row"><input class="form-in" id="s_ca" value="${escapeHtml(c.caFile)}"><button class="btn btn-sm" onclick="pickFile('s_ca','选择CA文件')">选择</button></div></div>
+    ${started ? '<div class="form-hint" style="margin:0 0 12px;color:var(--warning)">⚠ 连接运行中：保存后需重启连接才能生效</div>' : ''}`,
   async () => {
     await go.SaveServerConfig(
       document.getElementById('s_ip').value, parseInt(document.getElementById('s_port').value)||0,
       document.getElementById('s_key').value, document.getElementById('s_cert').value,
       document.getElementById('s_keyf').value, document.getElementById('s_ca').value);
     closeModal();
-    refreshSrvInfo();
-    toast('连接配置已保存', 'ok');
+    syncSrvInfo();
+    updatePendingState();
+    toast('连接配置已保存' + (started ? '，重启连接后生效' : ''), 'ok');
   }, false, ICO.info);
 }
 async function pickFile(inputId, title) {

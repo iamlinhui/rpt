@@ -135,20 +135,21 @@ func saveDesktopConfig(cfg *DesktopConfig) {
 // ==================== App ====================
 
 type App struct {
-	ctx          context.Context
-	cfg          *DesktopConfig
-	mu           sync.Mutex
-	client       *client.Client
-	running      bool
-	quitting     bool
-	done         chan struct{} // signals when Run() goroutine exits
-	trayRun      func()
-	trayEnd      func()
-	logBuf       strings.Builder
-	logMu        sync.Mutex
-	updateMu     sync.Mutex
-	updating     bool
-	updateCancel context.CancelFunc
+	ctx            context.Context
+	cfg            *DesktopConfig
+	mu             sync.Mutex
+	client         *client.Client
+	running        bool
+	pendingRestart bool // 运行中修改了配置但尚未重启生效
+	quitting       bool
+	done           chan struct{} // signals when Run() goroutine exits
+	trayRun        func()
+	trayEnd        func()
+	logBuf         strings.Builder
+	logMu          sync.Mutex
+	updateMu       sync.Mutex
+	updating       bool
+	updateCancel   context.CancelFunc
 }
 
 func NewApp() *App {
@@ -253,6 +254,9 @@ func (a *App) SaveServerConfig(serverIp string, serverPort int, clientKey, certF
 	a.cfg.KeyFile = keyFile
 	a.cfg.CaFile = caFile
 	saveDesktopConfig(a.cfg)
+	if a.running {
+		a.pendingRestart = true
+	}
 }
 
 func (a *App) AddProxyConfig(proxyType, localIp string, localPort, remotePort int, domain, token, description string) string {
@@ -270,6 +274,9 @@ func (a *App) AddProxyConfig(proxyType, localIp string, localPort, remotePort in
 	defer a.mu.Unlock()
 	a.cfg.Config = append(a.cfg.Config, rc)
 	saveDesktopConfig(a.cfg)
+	if a.running {
+		a.pendingRestart = true
+	}
 	return ""
 }
 
@@ -291,6 +298,9 @@ func (a *App) UpdateProxyConfig(index int, proxyType, localIp string, localPort,
 	}
 	a.cfg.Config[index] = rc
 	saveDesktopConfig(a.cfg)
+	if a.running {
+		a.pendingRestart = true
+	}
 	return ""
 }
 
@@ -329,6 +339,9 @@ func (a *App) DeleteProxyConfig(index int) {
 	}
 	a.cfg.Config = append(a.cfg.Config[:index], a.cfg.Config[index+1:]...)
 	saveDesktopConfig(a.cfg)
+	if a.running {
+		a.pendingRestart = true
+	}
 }
 
 func (a *App) SelectFile(title string) string {
@@ -401,6 +414,7 @@ func (a *App) Start() string {
 	done := make(chan struct{})
 	a.client = c
 	a.running = true
+	a.pendingRestart = false
 	a.done = done
 	go func() {
 		defer close(done)
@@ -433,10 +447,31 @@ func (a *App) Stop() {
 	}
 }
 
+// Restart 停止当前连接并以最新配置重新启动。
+// 客户端没有热更新接口，映射在 connect() 注册时才上报服务端，
+// 因此运行中修改配置后需重启（重新注册）才能生效。
+func (a *App) Restart() string {
+	a.mu.Lock()
+	running := a.running
+	a.mu.Unlock()
+	if !running {
+		return "未在运行，请先开启连接"
+	}
+	a.Stop()
+	return a.Start()
+}
+
 func (a *App) IsRunning() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.running
+}
+
+// IsConfigPending 运行中是否修改过配置但尚未重启生效
+func (a *App) IsConfigPending() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running && a.pendingRestart
 }
 
 func (a *App) GetLogs() string {
