@@ -15,9 +15,9 @@
 <p align="center">
   <img src="https://img.shields.io/badge/version-2.8.3-blue.svg" alt="version"/>
   <img src="https://img.shields.io/badge/license-GPL-green.svg" alt="license"/>
-  <img src="https://img.shields.io/badge/Java-8+-orange.svg" alt="java"/>
+  <img src="https://img.shields.io/badge/Java-21+-orange.svg" alt="java"/>
   <img src="https://img.shields.io/badge/Go-1.20+-00ADD8.svg" alt="go"/>
-  <img src="https://img.shields.io/badge/Netty-4.1-red.svg" alt="netty"/>
+  <img src="https://img.shields.io/badge/Netty-4.2-red.svg" alt="netty"/>
 </p>
 
 ---
@@ -102,7 +102,7 @@ sequenceDiagram
 | 🔑 **Token Authorization** | Each client has an independent key; port binding range can be restricted |
 | ⬆️ **Protocol Upgrade** | HTTP requests support upgrade to WebSocket, HTTP/2 |
 | 📊 **Dashboard** | Built-in zero-CDN web panel with global/client/rule metrics, 2-minute SVG throughput trend chart, shared tunnel load, and health counters |
-| ⚡ **Zero-Copy + Native Epoll** | Full-link zero-copy forwarding via Netty ByteBuf; auto-enables `netty-transport-native-epoll` on Linux when present, otherwise falls back to NIO |
+| ⚡ **Zero-Copy + Native Epoll** | Full-link zero-copy forwarding via Netty ByteBuf; bundled Epoll native deps (x86_64 / aarch64) auto-enable on Linux, other platforms fall back to NIO; current transport shown on Dashboard |
 | 🔀 **Multiplexing + Per-Channel Backpressure** | k logical channels multiplexed over n TLS tunnels (least-loaded selection); per-channel watermark buffers prevent head-of-line blocking |
 | 🔄 **Auto Reconnect** | Exponential backoff reconnect (stops immediately on fatal auth rejection) + safe same-`clientKey` stale session preemption on fast reconnect |
 | 🖥️ **Desktop Client** | GUI desktop client, out of the box |

@@ -15,9 +15,9 @@
 <p align="center">
   <img src="https://img.shields.io/badge/version-2.8.3-blue.svg" alt="version"/>
   <img src="https://img.shields.io/badge/license-GPL-green.svg" alt="license"/>
-  <img src="https://img.shields.io/badge/Java-8+-orange.svg" alt="java"/>
+  <img src="https://img.shields.io/badge/Java-21+-orange.svg" alt="java"/>
   <img src="https://img.shields.io/badge/Go-1.20+-00ADD8.svg" alt="go"/>
-  <img src="https://img.shields.io/badge/Netty-4.1-red.svg" alt="netty"/>
+  <img src="https://img.shields.io/badge/Netty-4.2-red.svg" alt="netty"/>
 </p>
 
 ---
@@ -102,7 +102,7 @@ sequenceDiagram
 | 🔑 **Token 授权** | 每个客户端独立密钥，可限制端口绑定范围 |
 | ⬆️ **协议升级** | HTTP 请求支持升级为 WebSocket、HTTP/2 |
 | 📊 **Dashboard** | 内置零依赖 Web 管理面板，支持全服/客户端/规则三层指标、2 分钟吞吐趋势图、共享隧道负载与健康监控 |
-| ⚡ **零拷贝 + Native Epoll** | 基于 Netty ByteBuf 全链路零拷贝转发；Linux 存在 Epoll 依赖时自动启用，否则回退 NIO |
+| ⚡ **零拷贝 + Native Epoll** | 基于 Netty ByteBuf 全链路零拷贝转发；内置 Epoll native 依赖（x86_64 / aarch64），Linux 自动启用，其他平台回退 NIO，Dashboard 可查当前传输模式 |
 | 🔀 **多路复用 + 通道级背压** | k 条逻辑通道复用 n 条 TLS 隧道（最少负载选路），per-channel 水位线缓冲区防止慢通道队头阻塞 |
 | 🔄 **断线自动重连** | 客户端指数退避重连（致命认证拒绝自动停止）+ 同 `clientKey` 闪断重连安全踢旧，快速恢复隧道 |
 | 🖥️ **桌面客户端** | 提供 GUI 桌面客户端，开箱即用 |
