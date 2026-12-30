@@ -83,23 +83,9 @@ public final class TransportFactory {
         return Class.forName(name).asSubclass(type);
     }
 
-    private static final class Transport {
-        final String name;
-        final IntFunction<EventLoopGroup> groupFactory;
-        final Class<? extends ServerChannel> serverChannelClass;
-        final Class<? extends SocketChannel> socketChannelClass;
-        final Class<? extends DatagramChannel> datagramChannelClass;
-
-        Transport(String name,
-                  IntFunction<EventLoopGroup> groupFactory,
-                  Class<? extends ServerChannel> serverChannelClass,
-                  Class<? extends SocketChannel> socketChannelClass,
-                  Class<? extends DatagramChannel> datagramChannelClass) {
-            this.name = name;
-            this.groupFactory = groupFactory;
-            this.serverChannelClass = serverChannelClass;
-            this.socketChannelClass = socketChannelClass;
-            this.datagramChannelClass = datagramChannelClass;
-        }
+    private record Transport(String name, IntFunction<EventLoopGroup> groupFactory,
+                             Class<? extends ServerChannel> serverChannelClass,
+                             Class<? extends SocketChannel> socketChannelClass,
+                             Class<? extends DatagramChannel> datagramChannelClass) {
     }
 }
