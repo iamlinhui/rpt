@@ -5,13 +5,14 @@ import com.fasterxml.jackson.core.type.TypeReference;
 
 import java.io.*;
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 
 public class JsonDataInputStream implements ObjectInputStream {
 
     private final BufferedReader reader;
 
     public JsonDataInputStream(InputStream in) {
-        this.reader = new BufferedReader(new InputStreamReader(in));
+        this.reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
     }
 
     @Override
@@ -26,7 +27,7 @@ public class JsonDataInputStream implements ObjectInputStream {
 
     @Override
     public byte[] readBytes() throws IOException {
-        return readLine().getBytes();
+        return readLine().getBytes(StandardCharsets.UTF_8);
     }
 
     @Override

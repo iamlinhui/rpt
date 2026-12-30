@@ -21,7 +21,9 @@ import io.netty.handler.timeout.IdleStateEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 /**
@@ -31,17 +33,12 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
 
     private static final Logger logger = LoggerFactory.getLogger(DashboardHandler.class);
 
+    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest req) throws Exception {
-        ServerConfig config = ConfigHolder.getServerConfig();
-        if (config != null) {
-            String user = config.getDashboardUser();
-            String pass = config.getDashboardPassword();
-            if (user != null && !user.isEmpty()) {
-                if (!AuthGuard.authenticate(ctx, req, user + ":" + (pass != null ? pass : ""))) {
-                    return;
-                }
-            }
+        if (!authenticate(ctx, req)) {
+            return;
         }
 
         String path = new QueryStringDecoder(req.uri()).path();
@@ -52,7 +49,7 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
         } else if (method == HttpMethod.DELETE && path.startsWith("/api/clients/")) {
             handleKick(ctx, req, path.substring("/api/clients/".length()));
         } else if (method == HttpMethod.GET && "/favicon.ico".equals(path)) {
-            serveFavicon(ctx, req);
+            FullHttpHelper.serveFavicon(ctx, req);
         } else if (method == HttpMethod.GET && !path.startsWith("/api/")) {
             serveDashboard(ctx, req);
         } else {
@@ -63,7 +60,6 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
     private void handleOverview(ChannelHandlerContext ctx, FullHttpRequest req) throws Exception {
         ServerConfig config = ConfigHolder.getServerConfig();
         long now = System.currentTimeMillis();
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
 
         List<Map<String, Object>> clients = new ArrayList<>();
         List<Map<String, Object>> rules = new ArrayList<>();
@@ -83,33 +79,14 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
             ClientSnapshot snap = TrafficStatsCache.clientSnapshot(serverId);
             activeSessions += snap.activeSessions;
 
-            List<Map<String, Object>> tunnelsList = new ArrayList<>();
-            Set<Channel> tunnelSet = ch.attr(Server.TUNNEL_SET).get();
-            if (tunnelSet != null) {
-                for (Channel tunnel : tunnelSet) {
-                    if (tunnel == null || !tunnel.isActive()) {
-                        continue;
-                    }
-                    Set<String> streamSet = tunnel.attr(Server.STREAM_SET).get();
-                    Map<String, Object> tItem = new LinkedHashMap<>();
-                    tItem.put("id", tunnel.id().asShortText());
-                    tItem.put("remoteAddress", tunnel.remoteAddress() != null ? tunnel.remoteAddress().toString() : "");
-                    tItem.put("streams", streamSet != null ? streamSet.size() : 0);
-                    tItem.put("writable", tunnel.isWritable());
-                    tunnelsList.add(tItem);
-                }
-            }
-            tunnelsList.sort((a, b) -> {
-                int cmp = Integer.compare(((Number) b.get("streams")).intValue(), ((Number) a.get("streams")).intValue());
-                return cmp != 0 ? cmp : String.valueOf(a.get("id")).compareTo(String.valueOf(b.get("id")));
-            });
+            List<Map<String, Object>> tunnelsList = collectTunnels(ch);
             totalTunnels += tunnelsList.size();
 
             Map<String, Object> client = new LinkedHashMap<>();
             client.put("channelId", serverId);
             client.put("clientKey", clientKey);
             client.put("remoteAddress", ch.remoteAddress() != null ? ch.remoteAddress().toString() : "");
-            client.put("connectTime", connectTimeMs != null ? sdf.format(new Date(connectTimeMs)) : "");
+            client.put("connectTime", connectTimeMs != null ? TIME_FORMATTER.format(Instant.ofEpochMilli(connectTimeMs)) : "");
             client.put("connectTimeMs", connectTimeMs != null ? connectTimeMs : 0L);
             client.put("uptimeMs", clientUptimeMs);
             client.put("ruleCount", snap.rules.size());
@@ -189,6 +166,41 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
         sendJson(ctx, req, HttpResponseStatus.OK, overview);
     }
 
+    private boolean authenticate(ChannelHandlerContext ctx, FullHttpRequest req) throws Exception {
+        ServerConfig config = ConfigHolder.getServerConfig();
+        String user = config != null ? config.getDashboardUser() : null;
+        if (user == null || user.isEmpty()) {
+            return true;
+        }
+        String pass = config.getDashboardPassword();
+        return AuthGuard.authenticate(ctx, req, user + ":" + (pass != null ? pass : ""));
+    }
+
+    private List<Map<String, Object>> collectTunnels(Channel ch) {
+        Set<Channel> tunnelSet = ch.attr(Server.TUNNEL_SET).get();
+        if (tunnelSet == null) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> tunnelsList = new ArrayList<>();
+        for (Channel tunnel : tunnelSet) {
+            if (tunnel == null || !tunnel.isActive()) {
+                continue;
+            }
+            Set<String> streamSet = tunnel.attr(Server.STREAM_SET).get();
+            Map<String, Object> tItem = new LinkedHashMap<>();
+            tItem.put("id", tunnel.id().asShortText());
+            tItem.put("remoteAddress", tunnel.remoteAddress() != null ? tunnel.remoteAddress().toString() : "");
+            tItem.put("streams", streamSet != null ? streamSet.size() : 0);
+            tItem.put("writable", tunnel.isWritable());
+            tunnelsList.add(tItem);
+        }
+        tunnelsList.sort((a, b) -> {
+            int cmp = Integer.compare(((Number) b.get("streams")).intValue(), ((Number) a.get("streams")).intValue());
+            return cmp != 0 ? cmp : String.valueOf(a.get("id")).compareTo(String.valueOf(b.get("id")));
+        });
+        return tunnelsList;
+    }
+
     private void handleKick(ChannelHandlerContext ctx, FullHttpRequest req, String channelId) throws Exception {
         Channel ch = ServerChannelCache.getServerChannelMap().get(channelId);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -210,14 +222,6 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
         FullHttpHelper.writeKeepAlive(ctx, req, resp);
     }
 
-    private void serveFavicon(ChannelHandlerContext ctx, FullHttpRequest req) {
-        byte[] bytes = FullHttpHelper.loadResource("static/favicon.ico");
-        FullHttpResponse resp = FullHttpHelper.buildResponse(ctx, HttpResponseStatus.OK, bytes);
-        resp.headers().set(HttpHeaderNames.CONTENT_TYPE, "image/x-icon");
-        resp.headers().set(HttpHeaderNames.CACHE_CONTROL, "max-age=86400");
-        FullHttpHelper.writeKeepAlive(ctx, req, resp);
-    }
-
     private void sendJson(ChannelHandlerContext ctx, FullHttpRequest req, HttpResponseStatus status, Object data) throws Exception {
         byte[] json = JacksonUtil.getJsonMapper().writeValueAsBytes(data);
         FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(json));
@@ -226,7 +230,7 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
         FullHttpHelper.writeKeepAlive(ctx, req, resp);
     }
 
-    private static String formatDuration(long millis) {
+    private String formatDuration(long millis) {
         long seconds = Math.max(0L, millis / 1000);
         long days = seconds / 86400;
         long hours = (seconds % 86400) / 3600;

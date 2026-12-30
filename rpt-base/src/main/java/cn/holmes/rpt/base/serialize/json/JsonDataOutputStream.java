@@ -5,14 +5,16 @@ import cn.holmes.rpt.base.serialize.api.ObjectOutputStream;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
 
 public class JsonDataOutputStream implements ObjectOutputStream {
 
     private final PrintWriter writer;
 
     public JsonDataOutputStream(OutputStream out) {
-        this.writer = new PrintWriter(out);
+        this.writer = new PrintWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8));
     }
 
     @Override
@@ -27,7 +29,7 @@ public class JsonDataOutputStream implements ObjectOutputStream {
 
     @Override
     public void writeBytes(final byte[] b) throws IOException {
-        writer.println(new String(b));
+        writer.println(new String(b, StandardCharsets.UTF_8));
     }
 
     @Override

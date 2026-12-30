@@ -2,8 +2,6 @@ package cn.holmes.rpt.base.utils;
 
 import cn.holmes.rpt.base.bootstrap.Application;
 import cn.holmes.rpt.base.config.ProxyType;
-import cn.holmes.rpt.base.protocol.Endpoint;
-import cn.holmes.rpt.base.mux.ChannelBuffer;
 import cn.holmes.rpt.base.serialize.api.SerializationType;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
@@ -34,7 +32,6 @@ public interface Attributes {
          * 外部连接所属的代理规则标识（如 TCP:2222 / UDP:5353 / SOCKS5:1080 / HTTP:app.example.com）
          */
         AttributeKey<String> RULE_KEY = AttributeKey.newInstance("SERVER_RULE_KEY");
-        AttributeKey<Endpoint> DYNAMIC_TARGET = AttributeKey.newInstance("DYNAMIC_TARGET");
         /**
          * 隧道上承载的会话channelId集合（多路复用反向索引，隧道断开时据此清理会话）
          */
@@ -51,18 +48,6 @@ public interface Attributes {
          * UDP本地通道上的会话channelId → 最近一次收发数据报的时间戳（毫秒），上下行都刷新，用于空闲回收
          */
         AttributeKey<Map<String, Long>> UDP_LAST_ACTIVE = AttributeKey.newInstance("UDP_LAST_ACTIVE");
-        /**
-         * 外部连接上的通道级带水位线缓冲区（隧道→外部连接方向，达高水位发TYPE_PAUSE）
-         */
-        AttributeKey<ChannelBuffer> BUFFER = AttributeKey.newInstance("SERVER_BUFFER");
-        /**
-         * 外部连接被通道级TYPE_PAUSE暂停中，隧道级背压恢复时跳过该通道
-         */
-        AttributeKey<Boolean> PAUSED = AttributeKey.newInstance("SERVER_PAUSED");
-        /**
-         * 外部连接对应的会话channelId（供缓冲区回调构造PAUSE/RESUME的Meta）
-         */
-        AttributeKey<String> CHANNEL_ID = AttributeKey.newInstance("SERVER_CHANNEL_ID");
     }
 
     interface Client {
@@ -86,18 +71,6 @@ public interface Attributes {
          */
         AttributeKey<Set<String>> STREAM_SET = AttributeKey.newInstance("CLIENT_STREAM_SET");
         AttributeKey<InetSocketAddress> UDP_TARGET = AttributeKey.newInstance("UDP_TARGET");
-        /**
-         * 本地连接上的通道级带水位线缓冲区（隧道→本地连接方向，达高水位发TYPE_PAUSE）
-         */
-        AttributeKey<ChannelBuffer> BUFFER = AttributeKey.newInstance("CLIENT_BUFFER");
-        /**
-         * 本地连接被通道级TYPE_PAUSE暂停中，隧道级背压恢复时跳过该通道
-         */
-        AttributeKey<Boolean> PAUSED = AttributeKey.newInstance("CLIENT_PAUSED");
-        /**
-         * 本地连接对应的会话channelId（供缓冲区回调构造PAUSE/RESUME的Meta）
-         */
-        AttributeKey<String> CHANNEL_ID = AttributeKey.newInstance("CLIENT_CHANNEL_ID");
         /**
          * 控制通道本次认证被服务端拒绝（用于触发指数退避）
          */

@@ -2,21 +2,23 @@ package cn.holmes.rpt.server.executor;
 
 import cn.holmes.rpt.base.config.ProxyType;
 import cn.holmes.rpt.base.executor.MessageExecutor;
+import cn.holmes.rpt.base.protocol.ChannelEvent;
 import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
-import cn.holmes.rpt.base.protocol.ChannelEvent;
-import cn.holmes.rpt.server.cache.ServerChannelCache;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
+import cn.holmes.rpt.server.session.ServerSession;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 
-import java.util.*;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
- * 客户端ACK处理：将到达的共享数据隧道与外部会话绑定。
+ * 客户端 ACK 处理：将到达的共享数据隧道与外部会话绑定。
  */
 public class ConnectedExecutor implements MessageExecutor {
 
@@ -26,63 +28,52 @@ public class ConnectedExecutor implements MessageExecutor {
     }
 
     @Override
-    public void execute(ChannelHandlerContext context, Message message) throws Exception {
+    public void execute(ChannelHandlerContext context, Message message) {
         Meta meta = message.getMeta();
-        if (Objects.isNull(meta) || Objects.isNull(meta.getServerId()) || Objects.isNull(meta.getChannelId())) {
+        Map<String, Channel> localChannelMap = ServerSession.channelMap(context.channel(), meta);
+        if (localChannelMap == null) {
             return;
         }
-        String serverId = meta.getServerId();
-        if (!Objects.equals(context.channel().attr(Server.SERVER_ID).get(), serverId)) {
-            return;
-        }
-        Channel serverChannel = ServerChannelCache.getServerChannelMap().get(serverId);
-        if (Objects.isNull(serverChannel)) {
-            return;
-        }
-        String clientKey = serverChannel.attr(Server.CLIENT_KEY).get();
-        if (Objects.isNull(clientKey)) {
-            return;
-        }
-        Map<String, Channel> localChannelMap = Optional.ofNullable(serverChannel.attr(Server.CHANNELS).get()).orElse(Collections.emptyMap());
         String channelId = meta.getChannelId();
         Channel localChannel = localChannelMap.get(channelId);
-        if (Objects.isNull(localChannel)) {
+        if (localChannel == null) {
             // 会话已不存在，通知客户端释放该流
-            context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
+            reject(context, meta);
             return;
         }
         Channel tunnel = context.channel();
-        // 隧道注册(TYPE_TUNNEL)时已建立STREAM_SET并回填SERVER_ID，此处直接绑定会话。若隧道尚未注册回TYPE_DISCONNECTED让客户端重试
         Set<String> streamSet = tunnel.attr(Server.STREAM_SET).get();
-        if (Objects.isNull(streamSet)) {
-            context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
+        if (streamSet == null) {
+            reject(context, meta);
             return;
         }
         ProxyType proxyType = localChannel.attr(Server.PROXY_TYPE).get();
         if (Objects.equals(ProxyType.UDP, proxyType)) {
-            // ADD失败说明该会话已绑定在其他隧道上
-            if (!streamSet.add(channelId)) {
-                return;
-            }
-            TrafficStatsCache.onSessionOpen(serverId, localChannel.attr(Server.RULE_KEY).get());
-            ChannelEvent fireEvent = new ChannelEvent(channelId, tunnel, getMessageType());
-            localChannel.pipeline().fireUserEventTriggered(fireEvent);
+            bindUdp(localChannel, tunnel, streamSet, meta);
             return;
         }
-        String activeChannelId = localChannel.attr(Server.CHANNEL_ID).get();
-        if (activeChannelId != null && !Objects.equals(channelId, activeChannelId)) {
-            context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
+        ServerSession session = ServerSession.of(localChannel);
+        if (session == null || !session.matches(channelId) || !session.bindTunnel(tunnel)) {
+            reject(context, meta);
             return;
         }
-        // 跨隧道原子占位，防止重复ACK覆盖PROXY并导致计数翻倍
-        if (!localChannel.attr(Server.PROXY).compareAndSet(null, tunnel)) {
-            context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
+        if (Objects.equals(ProxyType.HTTP, proxyType)) {
+            localChannel.pipeline().fireUserEventTriggered(new ChannelEvent(channelId, tunnel, getMessageType()));
             return;
         }
+        localChannel.pipeline().fireUserEventTriggered(proxyType);
+    }
+
+    private void bindUdp(Channel localChannel, Channel tunnel, Set<String> streamSet, Meta meta) {
+        String channelId = meta.getChannelId();
         if (!streamSet.add(channelId)) {
             return;
         }
-        TrafficStatsCache.onSessionOpen(serverId, localChannel.attr(Server.RULE_KEY).get());
-        localChannel.pipeline().fireUserEventTriggered(proxyType);
+        TrafficStatsCache.onSessionOpen(meta.getServerId(), localChannel.attr(Server.RULE_KEY).get());
+        localChannel.pipeline().fireUserEventTriggered(new ChannelEvent(channelId, tunnel, getMessageType()));
+    }
+
+    private void reject(ChannelHandlerContext context, Meta meta) {
+        context.writeAndFlush(new Message(MessageType.TYPE_DISCONNECTED, meta, Unpooled.EMPTY_BUFFER));
     }
 }

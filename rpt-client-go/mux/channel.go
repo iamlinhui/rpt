@@ -66,13 +66,16 @@ func New(high, low, capacity, limit int64, onPause, onResume func()) *ChannelBuf
 // 丢弃会造成字节流静默损坏，因此由调用方以 RST 放弃该会话。
 // warn 为 true 表示本次入队首次越过 capacity 告警线，由调用方记录日志。
 func (b *ChannelBuf) TryPush(data []byte) (ok, warn bool) {
+	if len(data) == 0 {
+		return true, false
+	}
 	b.mu.Lock()
 	if b.closed || b.closing {
 		b.mu.Unlock()
 		return true, false
 	}
-	// 上限只约束已经积压的数据：单条消息不可拆分，队列空时无论多大都必须收下，
-	// 否则一个超过上限的 HTTP 大包（服务端聚合后单条可达 8MB）会关掉一条本来健康的连接。
+	// 上限只约束已经积压的数据：单条消息不可拆分，队列空时放行，
+	// 避免极小 bufferLimit 配置下单次读取的大帧误杀健康连接。
 	if len(b.pending) > 0 && b.bytes+int64(len(data)) > b.limit {
 		b.mu.Unlock()
 		return false, false
@@ -112,7 +115,14 @@ func (b *ChannelBuf) Pop() []byte {
 	data := b.pending[0]
 	b.pending[0] = nil
 	b.pending = b.pending[1:]
+	if len(b.pending) == 0 {
+		// 排空后释放旧底层数组，避免长连接经历突发积压后长期占用切片容量
+		b.pending = nil
+	}
 	b.bytes -= int64(len(data))
+	if b.bytes <= b.low {
+		b.warned = false
+	}
 	// 会话已结束，对端不再读取，RESUME 没有意义
 	resume := b.paused && !b.closing && b.bytes <= b.low
 	var seq uint64

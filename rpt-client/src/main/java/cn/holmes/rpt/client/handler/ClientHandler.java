@@ -9,6 +9,7 @@ import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.utils.Attributes.Client;
 import cn.holmes.rpt.client.ClientApplication;
 import cn.holmes.rpt.client.cache.TunnelPool;
+import cn.holmes.rpt.client.session.ClientSession;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -16,7 +17,6 @@ import io.netty.channel.SimpleChannelInboundHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.InetSocketAddress;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -36,23 +36,33 @@ public class ClientHandler extends SimpleChannelInboundHandler<Message> {
      */
     @Override
     public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
-        Set<String> streamSet = ctx.channel().attr(Client.STREAM_SET).get();
-        Channel control = ctx.channel().attr(Client.CONTROL).get();
-        Map<String, Channel> channelMap = Objects.nonNull(control) ? control.attr(Client.CHANNELS).get() : null;
-        if (Objects.nonNull(streamSet) && Objects.nonNull(channelMap)) {
-            boolean writable = ctx.channel().isWritable();
-            for (String channelId : streamSet) {
-                Channel localChannel = channelMap.get(channelId);
-                if (Objects.isNull(localChannel)) {
-                    continue;
-                }
-                if (writable && Boolean.TRUE.equals(localChannel.attr(Client.PAUSED).get())) {
-                    continue;
-                }
-                localChannel.config().setAutoRead(writable);
-            }
-        }
+        propagateWritability(ctx.channel());
         super.channelWritabilityChanged(ctx);
+    }
+
+    private void propagateWritability(Channel tunnel) {
+        Set<String> streamSet = tunnel.attr(Client.STREAM_SET).get();
+        Channel control = tunnel.attr(Client.CONTROL).get();
+        Map<String, Channel> channelMap = control != null ? control.attr(Client.CHANNELS).get() : null;
+        if (streamSet == null || channelMap == null) {
+            return;
+        }
+        boolean writable = tunnel.isWritable();
+        for (String channelId : streamSet) {
+            notifyWritabilityChanged(channelMap.get(channelId), writable);
+        }
+    }
+
+    private void notifyWritabilityChanged(Channel localChannel, boolean writable) {
+        if (localChannel == null) {
+            return;
+        }
+        ClientSession session = ClientSession.of(localChannel);
+        if (session != null) {
+            session.onTunnelWritabilityChanged();
+            return;
+        }
+        localChannel.config().setAutoRead(writable);
     }
 
     @Override
@@ -96,17 +106,17 @@ public class ClientHandler extends SimpleChannelInboundHandler<Message> {
     }
 
     private void close(Channel localChannel) {
-        if (Objects.nonNull(localChannel) && localChannel.isActive()) {
-            localChannel.attr(Client.TUNNEL).set(null);
-            // UDP DatagramChannel不接受原始byte[]写入，直接关闭
-            InetSocketAddress udpTarget = localChannel.attr(Client.UDP_TARGET).getAndSet(null);
-            if (udpTarget != null) {
-                localChannel.close();
-            } else {
-                // 隧道中断时流必然不完整，以RST告知本地服务传输失败，FIN会让截断的流被当成正常结束
-                ChannelUtils.reset(localChannel);
-            }
+        if (localChannel == null || !localChannel.isActive()) {
+            return;
         }
+        localChannel.attr(Client.TUNNEL).set(null);
+        // UDP DatagramChannel不接受原始byte[]写入，直接关闭
+        if (localChannel.attr(Client.UDP_TARGET).getAndSet(null) != null) {
+            localChannel.close();
+            return;
+        }
+        // 隧道中断时流必然不完整，以RST告知本地服务传输失败，FIN会让截断的流被当成正常结束
+        ChannelUtils.reset(localChannel);
     }
 
     private void clear(Map<String, Channel> channelMap) {

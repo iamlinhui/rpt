@@ -1,5 +1,7 @@
 package cn.holmes.rpt.base.config;
 
+import cn.holmes.rpt.base.mux.Watermarks;
+
 import java.util.List;
 import java.util.Objects;
 
@@ -95,6 +97,9 @@ public class ServerConfig {
     }
 
     public ServerToken getServerToken(String clientKey) {
+        if (token == null || token.isEmpty()) {
+            return null;
+        }
         for (ServerToken serverToken : token) {
             if (Objects.equals(clientKey, serverToken.getClientKey())) {
                 return serverToken;
@@ -228,6 +233,10 @@ public class ServerConfig {
 
     public void setBufferLimit(long bufferLimit) {
         this.bufferLimit = bufferLimit;
+    }
+
+    public Watermarks watermarks() {
+        return Watermarks.of(highWater, lowWater, capacity, bufferLimit);
     }
 
     public long getUdpSessionTimeout() {

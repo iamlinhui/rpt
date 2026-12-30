@@ -26,16 +26,21 @@ public class HttpApplication extends Application<ServerBootstrap> {
     private static final Logger logger = LoggerFactory.getLogger(HttpApplication.class);
 
     private final ServerBootstrap httpBootstrap = new ServerBootstrap();
-    private final EventLoopGroup serverBossGroup = TransportFactory.newEventLoopGroup(1);
-    private final EventLoopGroup serverWorkerGroup = TransportFactory.newEventLoopGroup();
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
+    private EventLoopGroup serverBossGroup;
+    private EventLoopGroup serverWorkerGroup;
 
     @Override
     public Application<ServerBootstrap> build() throws IOException {
+        if (ConfigHolder.getServerConfig().getHttpPort() == 0) {
+            return this;
+        }
+        serverBossGroup = TransportFactory.newEventLoopGroup(1);
+        serverWorkerGroup = TransportFactory.newEventLoopGroup();
         httpBootstrap.group(serverBossGroup, serverWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
 
             @Override
-            public void initChannel(SocketChannel ch) throws Exception {
+            public void initChannel(SocketChannel ch) {
                 if (ConfigHolder.getServerConfig().ipFilterEnabled()) {
                     ch.pipeline().addLast(ruleBasedIpFilter);
                 }
@@ -52,14 +57,13 @@ public class HttpApplication extends Application<ServerBootstrap> {
         ServerConfig serverConfig = ConfigHolder.getServerConfig();
         int httpPort = serverConfig.getHttpPort();
         if (httpPort == 0) {
-            this.stop();
             return;
         }
-        httpBootstrap.bind(serverConfig.getServerIp(), serverConfig.getHttpPort()).addListener((ChannelFutureListener) future -> {
+        httpBootstrap.bind(serverConfig.getServerIp(), httpPort).addListener((ChannelFutureListener) future -> {
             if (future.isSuccess()) {
-                logger.info("[http] started, bound to {}:{}", serverConfig.getServerIp(), serverConfig.getHttpPort());
+                logger.info("[http] started, bound to {}:{}", serverConfig.getServerIp(), httpPort);
             } else {
-                logger.info("[http] failed to start on {}:{}: {}", serverConfig.getServerIp(), serverConfig.getHttpPort(), future.cause().getMessage());
+                logger.info("[http] failed to start on {}:{}: {}", serverConfig.getServerIp(), httpPort, future.cause().getMessage());
                 this.stop();
             }
         });
@@ -67,8 +71,12 @@ public class HttpApplication extends Application<ServerBootstrap> {
 
     @Override
     public void stop() {
-        serverBossGroup.shutdownGracefully();
-        serverWorkerGroup.shutdownGracefully();
+        if (serverBossGroup != null) {
+            serverBossGroup.shutdownGracefully();
+        }
+        if (serverWorkerGroup != null) {
+            serverWorkerGroup.shutdownGracefully();
+        }
     }
 
     @Override

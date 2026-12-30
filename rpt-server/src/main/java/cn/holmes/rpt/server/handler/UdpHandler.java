@@ -9,6 +9,7 @@ import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
+import cn.holmes.rpt.base.utils.ChannelUtils;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
 import cn.holmes.rpt.server.session.UdpSessionQuota;
 import cn.holmes.rpt.server.utils.IpCountryFilter;
@@ -46,6 +47,8 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
 
     private final Channel serverChannel;
 
+    private final String serverId;
+
     private final RemoteConfig remoteConfig;
 
     private final UdpSessionQuota sessionQuota;
@@ -79,6 +82,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
 
     public UdpHandler(Channel serverChannel, RemoteConfig remoteConfig, UdpSessionQuota sessionQuota) {
         this.serverChannel = serverChannel;
+        this.serverId = serverChannel.id().asLongText();
         this.remoteConfig = remoteConfig;
         this.sessionQuota = sessionQuota;
         this.serverConfig = ConfigHolder.getServerConfig();
@@ -89,6 +93,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         udpChannel = ctx.channel();
         ctx.channel().attr(Server.PROXY_TYPE).set(ProxyType.UDP);
         ctx.channel().attr(Server.RULE_KEY).set(TrafficStatsCache.ruleKey(ProxyType.UDP, remoteConfig.getRemotePort(), null));
+        ctx.channel().attr(Server.UDP_SENDERS).set(new ConcurrentHashMap<>());
         ctx.channel().attr(Server.UDP_LAST_ACTIVE).set(new ConcurrentHashMap<>());
         long interval = Math.max(1000L, TimeUnit.SECONDS.toMillis(Math.min(serverConfig.getUdpSessionTimeout(), serverConfig.getUdpConnectTimeout()) / 2));
         timeoutChecker = ctx.channel().eventLoop().scheduleAtFixedRate(this::cleanIdleSessions, interval, interval, TimeUnit.MILLISECONDS);
@@ -141,7 +146,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         }
         ByteBuf data = packet.content();
         ctx.channel().attr(Server.UDP_LAST_ACTIVE).get().put(channelId, System.currentTimeMillis());
-        TrafficStatsCache.recordIn(serverChannel.id().asLongText(), ctx.channel().attr(Server.RULE_KEY).get(), data.readableBytes());
+        TrafficStatsCache.recordIn(serverId, ctx.channel().attr(Server.RULE_KEY).get(), data.readableBytes());
         if (newSession) {
             // 缓冲数据，等待代理通道建立
             addToBuffer(channelId, data);
@@ -153,7 +158,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         // 已有会话，检查代理通道是否已建立
         Channel proxyChannel = proxyChannelMap.get(channelId);
         if (proxyChannel != null && proxyChannel.isActive()) {
-            sendMessage(proxyChannel, MessageType.TYPE_DATA, compactCopy(ctx, data), channelId);
+            sendMessage(proxyChannel, MessageType.TYPE_DATA, ChannelUtils.compactCopy(ctx.alloc(), data), channelId);
         } else {
             // 代理通道尚未建立，缓冲数据
             addToBuffer(channelId, data);
@@ -181,10 +186,6 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
             }
             return;
         }
-        // 发送者地址按会话记录在共享的UDP本地通道上
-        udpChannel.attr(Server.UDP_SENDERS).setIfAbsent(new ConcurrentHashMap<>());
-        Map<String, InetSocketAddress> senders = udpChannel.attr(Server.UDP_SENDERS).get();
-        senders.put(channelId, address);
         // 刷新缓冲的数据
         PendingPackets buffer = removeBuffer(channelId);
         if (buffer != null) {
@@ -228,7 +229,7 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
             // remove返回true才递减，避免与隧道关闭时的清理重复计数。
             if (streamSet.remove(channelId)) {
                 String ruleKey = udpChannel != null ? udpChannel.attr(Server.RULE_KEY).get() : TrafficStatsCache.ruleKey(ProxyType.UDP, remoteConfig.getRemotePort(), null);
-                TrafficStatsCache.onSessionClose(serverChannel.id().asLongText(), ruleKey);
+                TrafficStatsCache.onSessionClose(serverId, ruleKey);
             }
         });
     }
@@ -240,25 +241,32 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
 
     private void cleanIdleSessions() {
         long now = System.currentTimeMillis();
+        long connectTimeoutMs = TimeUnit.SECONDS.toMillis(serverConfig.getUdpConnectTimeout());
+        long sessionTimeoutMs = TimeUnit.SECONDS.toMillis(serverConfig.getUdpSessionTimeout());
         for (Map.Entry<String, Long> entry : udpChannel.attr(Server.UDP_LAST_ACTIVE).get().entrySet()) {
             String channelId = entry.getKey();
             long lastActive = entry.getValue();
             Long created = sessionCreatedMap.get(channelId);
             Channel proxyChannel = proxyChannelMap.get(channelId);
-            boolean connectTimedOut = created != null && (proxyChannel == null || !proxyChannel.isActive()) && now - created > TimeUnit.SECONDS.toMillis(serverConfig.getUdpConnectTimeout());
-            if (connectTimedOut || now - lastActive > TimeUnit.SECONDS.toMillis(serverConfig.getUdpSessionTimeout())) {
-                if (connectTimedOut) {
-                    TrafficStatsCache.recordConnectFailure();
-                }
-                logger.info("UDP session expired: {}, idle {}s", channelId, TimeUnit.MILLISECONDS.toSeconds(now - lastActive));
-                removeSession(channelId, true);
+            boolean connectTimedOut = created != null && (proxyChannel == null || !proxyChannel.isActive()) && now - created > connectTimeoutMs;
+            boolean idleTimedOut = now - lastActive > sessionTimeoutMs;
+            if (!connectTimedOut && !idleTimedOut) {
+                continue;
             }
+            if (connectTimedOut) {
+                TrafficStatsCache.recordConnectFailure();
+            }
+            logger.info("UDP session expired: {}, idle {}s", channelId, TimeUnit.MILLISECONDS.toSeconds(now - lastActive));
+            removeSession(channelId, true);
         }
     }
 
     private String createSession(InetSocketAddress sender) {
         Map<String, Channel> localChannelMap = serverChannel.attr(Server.CHANNELS).get();
-        if (localChannelMap == null || senderAddressMap.size() >= serverConfig.getUdpMaxSessionsPerPort() || !sessionQuota.acquireSession(serverConfig.getUdpMaxSessionsTotal())) {
+        if (localChannelMap == null || !serverChannel.isActive()) {
+            return null;
+        }
+        if (senderAddressMap.size() >= serverConfig.getUdpMaxSessionsPerPort() || !sessionQuota.acquireSession(serverConfig.getUdpMaxSessionsTotal())) {
             return null;
         }
         // 会话状态只在本UDP通道的eventLoop上创建、回收；重建时生成新的ID。
@@ -266,6 +274,11 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         senderAddressMap.put(channelId, sender);
         senderSessionMap.put(sender, channelId);
         sessionCreatedMap.put(channelId, System.currentTimeMillis());
+        // 先于入 CHANNELS 写入 UDP_SENDERS，确保紧跟 TYPE_CONNECTED 到达的首个下行 UDP 回包立即可路由
+        Map<String, InetSocketAddress> senders = udpChannel.attr(Server.UDP_SENDERS).get();
+        if (senders != null) {
+            senders.put(channelId, sender);
+        }
         localChannelMap.put(channelId, udpChannel);
         return channelId;
     }
@@ -315,29 +328,14 @@ public class UdpHandler extends SimpleChannelInboundHandler<DatagramPacket> {
         }
     }
 
-    private static ByteBuf compactCopy(ChannelHandlerContext ctx, ByteBuf data) {
-        int size = data.readableBytes();
-        if (size == 0) {
-            return Unpooled.EMPTY_BUFFER;
-        }
-        // 固定64KB接收缓冲中的小包不直接retain，避免微包钉住整块直接内存
-        if (data.capacity() > Math.max(2048, size * 2)) {
-            ByteBuf copy = ctx.alloc().buffer(size);
-            copy.writeBytes(data, data.readerIndex(), size);
-            return copy;
-        }
-        return data.retainedDuplicate();
-    }
-
     private void sendMessage(Channel target, MessageType type, ByteBuf data, String channelId) {
         if (type == MessageType.TYPE_DATA && !target.isWritable()) {
             data.release();
             return;
         }
-        Meta meta = (type == MessageType.TYPE_CONNECTED
-                ? new Meta(channelId, remoteConfig)
-                : new Meta().setChannelId(channelId))
-                .setServerId(serverChannel.id().asLongText());
+        Meta meta = type == MessageType.TYPE_CONNECTED
+                ? new Meta(channelId, remoteConfig).setServerId(serverId)
+                : Meta.routing(channelId, serverId);
         target.writeAndFlush(new Message(type, meta, data));
     }
 

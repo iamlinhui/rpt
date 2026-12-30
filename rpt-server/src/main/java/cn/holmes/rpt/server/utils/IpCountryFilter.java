@@ -1,6 +1,7 @@
 package cn.holmes.rpt.server.utils;
 
 import cn.holmes.rpt.base.config.ConfigHolder;
+import cn.holmes.rpt.base.config.ServerConfig;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.maxmind.db.MaxMindDbConstructor;
@@ -70,7 +71,8 @@ public class IpCountryFilter implements IpFilterRule {
         if (initialized) {
             return;
         }
-        setWhitelist(ConfigHolder.getServerConfig().getIpFilterCountry());
+        ServerConfig config = ConfigHolder.getServerConfig();
+        setWhitelist(config != null ? config.getIpFilterCountry() : null);
         initialized = true;
     }
 

@@ -222,22 +222,26 @@ func (c *Client) handleAuth(serverConn *protocol.Conn, msg *protocol.Message) {
 	for _, result := range msg.Meta.RemoteResult {
 		log.Printf("[auth] %s", result)
 	}
-	if msg.Meta.Connection {
-		log.Printf("[auth] connected successfully, clientKey: %s", msg.Meta.ClientKey)
-		c.mu.Lock()
-		c.serverId = msg.Meta.ServerId
-		c.resetDelay = true
-		c.mu.Unlock()
-		// 建立n条共享数据隧道，k个外部会话通过channelId复用（serverId由服务端注册响应回填）
-		c.tunnels.Init(c.cfg.ClientKey, msg.Meta.ServerId, c.cfg.TunnelCount)
-	} else {
-		log.Printf("[auth] connection rejected, clientKey: %s", msg.Meta.ClientKey)
-		for _, result := range msg.Meta.RemoteResult {
-			if strings.Contains(result, "Invalid client key") {
-				log.Printf("[auth] fatal rejection (%s), stopping client", result)
-				c.Stop()
-				return
-			}
+	if !msg.Meta.Connection {
+		c.handleAuthRejection(msg.Meta)
+		return
+	}
+	log.Printf("[auth] connected successfully, clientKey: %s", msg.Meta.ClientKey)
+	c.mu.Lock()
+	c.serverId = msg.Meta.ServerId
+	c.resetDelay = true
+	c.mu.Unlock()
+	// 建立n条共享数据隧道，k个外部会话通过channelId复用（serverId由服务端注册响应回填）
+	c.tunnels.Init(c.cfg.ClientKey, msg.Meta.ServerId, c.cfg.TunnelCount)
+}
+
+func (c *Client) handleAuthRejection(meta *protocol.Meta) {
+	log.Printf("[auth] connection rejected, clientKey: %s", meta.ClientKey)
+	for _, result := range meta.RemoteResult {
+		if strings.Contains(result, "Invalid client key") {
+			log.Printf("[auth] fatal rejection (%s), stopping client", result)
+			c.Stop()
+			return
 		}
 	}
 }
@@ -248,6 +252,10 @@ func (c *Client) handleConnected(serverConn *protocol.Conn, msg *protocol.Messag
 	}
 	rc := msg.Meta.GetRemoteConfig()
 	if rc == nil {
+		serverConn.Send(&protocol.Message{
+			Type: protocol.TypeDisconnected,
+			Meta: stripMeta(msg.Meta),
+		})
 		return
 	}
 
@@ -255,6 +263,7 @@ func (c *Client) handleConnected(serverConn *protocol.Conn, msg *protocol.Messag
 	if rc.ProxyType == "HTTP" {
 		httpCfg := c.cfg.GetHttpConfig(rc.Domain)
 		if httpCfg == nil {
+			log.Printf("[http] no local config for domain %s, rejecting session %s", rc.Domain, msg.Meta.ChannelId)
 			serverConn.Send(&protocol.Message{
 				Type: protocol.TypeDisconnected,
 				Meta: stripMeta(msg.Meta),
@@ -263,7 +272,15 @@ func (c *Client) handleConnected(serverConn *protocol.Conn, msg *protocol.Messag
 		}
 		rc.LocalIp = httpCfg.LocalIp
 		rc.LocalPort = httpCfg.LocalPort
-		msg.Meta.SetRemoteConfig(rc)
+	}
+
+	if rc.LocalIp == "" || rc.LocalPort <= 0 || rc.LocalPort > 65535 {
+		log.Printf("[connect] invalid local target %s:%d, rejecting session %s", rc.LocalIp, rc.LocalPort, msg.Meta.ChannelId)
+		serverConn.Send(&protocol.Message{
+			Type: protocol.TypeDisconnected,
+			Meta: stripMeta(msg.Meta),
+		})
+		return
 	}
 
 	// 轮询选取共享隧道承载该会话
@@ -301,7 +318,7 @@ func (c *Client) connectTCP(serverConn *protocol.Conn, t *protocol.Conn, meta *p
 		})
 		return
 	}
-	if s := c.registerSession(localConn, t, meta, false); s != nil {
+	if s := c.registerSession(serverConn, localConn, t, meta, false); s != nil {
 		go c.relayLocalToTunnel(s, meta.ChannelId)
 	}
 }
@@ -330,13 +347,13 @@ func (c *Client) connectUDP(serverConn *protocol.Conn, t *protocol.Conn, meta *p
 	// 加大 UDP socket 缓冲：隧道以 TCP 突发重放数据报，本地接收方小缓冲区会溢出丢包
 	udpConn.SetReadBuffer(8 * 1024 * 1024)
 	udpConn.SetWriteBuffer(8 * 1024 * 1024)
-	if s := c.registerSession(udpConn, t, meta, true); s != nil {
+	if s := c.registerSession(serverConn, udpConn, t, meta, true); s != nil {
 		go c.relayLocalToTunnel(s, meta.ChannelId)
 	}
 }
 
 // registerSession 登记会话并经隧道发送connected ACK（服务端按meta.channelId绑定会话）
-func (c *Client) registerSession(local net.Conn, t *protocol.Conn, meta *protocol.Meta, isUDP bool) *session {
+func (c *Client) registerSession(serverConn *protocol.Conn, local net.Conn, t *protocol.Conn, meta *protocol.Meta, isUDP bool) *session {
 	dataMeta := stripMeta(meta)
 	s := &session{
 		local:  local,
@@ -353,8 +370,15 @@ func (c *Client) registerSession(local net.Conn, t *protocol.Conn, meta *protoco
 	}
 	c.mu.Lock()
 	if c.stopped || t.IsClosed() {
+		stopped := c.stopped
 		c.mu.Unlock()
 		local.Close()
+		if !stopped && serverConn != nil && !serverConn.IsClosed() {
+			serverConn.Send(&protocol.Message{
+				Type: protocol.TypeDisconnected,
+				Meta: dataMeta,
+			})
+		}
 		return nil
 	}
 	c.sessions[meta.ChannelId] = s
@@ -366,6 +390,12 @@ func (c *Client) registerSession(local net.Conn, t *protocol.Conn, meta *protoco
 		Meta: dataMeta,
 	}); err != nil {
 		c.endSession(meta.ChannelId, false, true)
+		if !c.isStopped() && serverConn != nil && !serverConn.IsClosed() {
+			serverConn.Send(&protocol.Message{
+				Type: protocol.TypeDisconnected,
+				Meta: dataMeta,
+			})
+		}
 		return nil
 	}
 	if !isUDP {
@@ -483,26 +513,7 @@ func (c *Client) handleTunnelMessage(conn *protocol.Conn, msg *protocol.Message)
 	}
 	switch msg.Type {
 	case protocol.TypeData:
-		s := c.session(msg.Meta.ChannelId)
-		if s == nil || len(msg.Data) == 0 {
-			return
-		}
-		if s.isUDP {
-			if _, err := s.local.Write(msg.Data); err != nil {
-				log.Printf("[udp] write local failed, channelId=%s: %v", msg.Meta.ChannelId, err)
-			}
-			return
-		}
-		// 入队即返回，写本地由 sessionWriter 负责；msg.Data 是每条消息独立分配的切片，可安全异步持有
-		ok, warn := s.buf.TryPush(msg.Data)
-		if warn {
-			log.Printf("[mux] channel %s backlog exceeded capacity %d bytes, peer is slow to honor PAUSE", msg.Meta.ChannelId, c.cfg.Capacity)
-		}
-		if !ok {
-			// 对端没有遵守背压。代理已向发送方 ACK 过这些字节，丢弃等于静默损坏字节流，只能以 RST 放弃该通道
-			log.Printf("[mux] channel %s backlog exceeded limit %d bytes, resetting session", msg.Meta.ChannelId, s.buf.Limit())
-			c.endSession(msg.Meta.ChannelId, true, true)
-		}
+		c.handleTunnelData(msg)
 	case protocol.TypePause:
 		c.pauseSession(msg.Meta.ChannelId)
 	case protocol.TypeResume:
@@ -510,6 +521,29 @@ func (c *Client) handleTunnelMessage(conn *protocol.Conn, msg *protocol.Message)
 	case protocol.TypeDisconnected:
 		// 服务端通知会话结束，隧道保持复用；积压写完再关，否则慢读者会被截断尾部
 		c.drainSession(msg.Meta.ChannelId)
+	}
+}
+
+func (c *Client) handleTunnelData(msg *protocol.Message) {
+	s := c.session(msg.Meta.ChannelId)
+	if s == nil || len(msg.Data) == 0 {
+		return
+	}
+	if s.isUDP {
+		if _, err := s.local.Write(msg.Data); err != nil {
+			log.Printf("[udp] write local failed, channelId=%s: %v", msg.Meta.ChannelId, err)
+		}
+		return
+	}
+	// 入队即返回，写本地由 sessionWriter 负责；msg.Data 是每条消息独立分配的切片，可安全异步持有
+	ok, warn := s.buf.TryPush(msg.Data)
+	if warn {
+		log.Printf("[mux] channel %s backlog exceeded capacity %d bytes, peer is slow to honor PAUSE", msg.Meta.ChannelId, c.cfg.Capacity)
+	}
+	if !ok {
+		// 对端没有遵守背压。代理已向发送方 ACK 过这些字节，丢弃等于静默损坏字节流，只能以 RST 放弃该通道
+		log.Printf("[mux] channel %s backlog exceeded limit %d bytes, resetting session", msg.Meta.ChannelId, s.buf.Limit())
+		c.endSession(msg.Meta.ChannelId, true, true)
 	}
 }
 

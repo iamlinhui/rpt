@@ -97,15 +97,22 @@ public final class FullHttpHelper {
     }
 
     /**
+     * 渲染 favicon 静态图标
+     */
+    public static void serveFavicon(ChannelHandlerContext ctx, HttpRequest req) {
+        byte[] body = loadResource("static/favicon.ico");
+        FullHttpResponse resp = buildResponse(ctx, HttpResponseStatus.OK, body);
+        resp.headers().set(HttpHeaderNames.CONTENT_TYPE, "image/x-icon");
+        resp.headers().set(HttpHeaderNames.CACHE_CONTROL, "max-age=86400");
+        writeKeepAlive(ctx, req, resp);
+    }
+
+    /**
      * 渲染静态页面(index / favicon)
      */
     public static void serveIndex(ChannelHandlerContext ctx, HttpRequest req) {
         if ("/favicon.ico".equals(req.uri())) {
-            byte[] body = loadResource("static/favicon.ico");
-            FullHttpResponse resp = buildResponse(ctx, HttpResponseStatus.OK, body);
-            resp.headers().set(HttpHeaderNames.CONTENT_TYPE, "image/x-icon");
-            resp.headers().set(HttpHeaderNames.CACHE_CONTROL, "max-age=86400");
-            writeKeepAlive(ctx, req, resp);
+            serveFavicon(ctx, req);
             return;
         }
         byte[] body = loadResource("static/index.html");

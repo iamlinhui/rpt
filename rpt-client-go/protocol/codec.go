@@ -86,6 +86,8 @@ func (c *Conn) Send(msg *Message) error {
 	defer c.mu.Unlock()
 	c.raw.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	if err := msg.Encode(c.raw); err != nil {
+		// 半帧写入失败或写超时会破坏流帧边界，立即关闭连接触发重连与会话清理
+		c.Close()
 		return err
 	}
 	c.raw.SetWriteDeadline(time.Time{})

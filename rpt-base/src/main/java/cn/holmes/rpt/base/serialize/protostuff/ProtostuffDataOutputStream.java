@@ -66,7 +66,7 @@ public class ProtostuffDataOutputStream implements ObjectOutputStream {
 
     @Override
     public void writeUTF(String v) throws IOException {
-        byte[] bytes = v.getBytes();
+        byte[] bytes = v.getBytes(StandardCharsets.UTF_8);
         dos.writeInt(bytes.length);
         dos.write(bytes);
     }

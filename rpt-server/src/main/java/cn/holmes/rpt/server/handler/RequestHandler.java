@@ -8,11 +8,12 @@ import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
+import cn.holmes.rpt.base.utils.ChannelUtils;
 import cn.holmes.rpt.base.utils.StringUtils;
 import cn.holmes.rpt.server.cache.ServerChannelCache;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
 import cn.holmes.rpt.server.coder.HttpEncoder;
-import cn.holmes.rpt.server.session.ServerSessions;
+import cn.holmes.rpt.server.session.ServerSession;
 import cn.holmes.rpt.server.utils.AuthGuard;
 import cn.holmes.rpt.server.utils.FullHttpHelper;
 import io.netty.buffer.ByteBuf;
@@ -56,7 +57,10 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
 
     @Override
     public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
-        ServerSessions.drainBuffer(ctx.channel());
+        ServerSession current = ServerSession.of(ctx.channel());
+        if (current != null) {
+            current.drain();
+        }
         super.channelWritabilityChanged(ctx);
     }
 
@@ -79,13 +83,11 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
             ctx.close();
             return;
         }
-        if (Objects.equals(ProxyType.HTTP, evt)) {
-            session.onConnected(ctx);
-            return;
-        }
         if (evt instanceof ChannelEvent) {
             ChannelEvent event = (ChannelEvent) evt;
-            if (event.getMessageType() == MessageType.TYPE_DISCONNECTED && session.isConnecting(event.getChannelId())) {
+            if (event.getMessageType() == MessageType.TYPE_CONNECTED) {
+                session.onConnected(ctx, event.getChannelId(), event.getProxyChannel());
+            } else if (event.getMessageType() == MessageType.TYPE_DISCONNECTED && session.isConnecting(event.getChannelId())) {
                 TrafficStatsCache.recordConnectFailure();
                 FullHttpResponse resp = FullHttpHelper.buildResponse(ctx, HttpResponseStatus.BAD_GATEWAY, EmptyArrays.EMPTY_BYTES);
                 FullHttpHelper.writeKeepAlive(ctx, null, resp, true);
@@ -99,57 +101,70 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         if (upgraded) {
-            if (msg instanceof ByteBuf) {
-                session.send(ctx, (ByteBuf) msg);
-            } else {
-                ReferenceCountUtil.release(msg);
-            }
+            handleUpgradedMessage(ctx, msg);
             return;
         }
-
         if (msg instanceof HttpRequest) {
-            HttpRequest req = (HttpRequest) msg;
-            if (req.decoderResult().isFailure()) {
-                logger.debug("[http] failed to decode request, remote={}: {}", ctx.channel().remoteAddress(), req.decoderResult().cause());
-                ReferenceCountUtil.release(req);
-                ctx.close();
-                return;
-            }
-            if (routeRequest(ctx, req)) {
-                encodeAndDispatch(ctx, req);
-                if (req instanceof LastHttpContent && pendingUpgrade) {
-                    completeUpgrade(ctx);
-                }
-            } else if (req instanceof HttpContent && localResponder != null) {
-                if (localResponder.onContent(ctx, (HttpContent) req)) {
-                    localResponder = null;
-                }
-            }
+            handleHttpRequest(ctx, (HttpRequest) msg);
             return;
         }
-
         if (msg instanceof HttpContent) {
-            HttpContent content = (HttpContent) msg;
-            if (localResponder != null) {
-                if (localResponder.onContent(ctx, content)) {
-                    localResponder = null;
-                }
-                return;
-            }
-            boolean isLast = content instanceof LastHttpContent;
-            encodeAndDispatch(ctx, content);
-            if (isLast && pendingUpgrade) {
-                completeUpgrade(ctx);
-            }
+            handleHttpContent(ctx, (HttpContent) msg);
             return;
         }
-
         if (msg instanceof ByteBuf) {
             ((ByteBuf) msg).release();
             ctx.close();
             return;
         }
         ctx.fireChannelRead(msg);
+    }
+
+    private void handleUpgradedMessage(ChannelHandlerContext ctx, Object msg) {
+        if (msg instanceof ByteBuf) {
+            session.send(ctx, (ByteBuf) msg);
+            return;
+        }
+        ReferenceCountUtil.release(msg);
+    }
+
+    private void handleHttpRequest(ChannelHandlerContext ctx, HttpRequest req) throws Exception {
+        if (req.decoderResult().isFailure()) {
+            logger.debug("[http] failed to decode request, remote={}: {}", ctx.channel().remoteAddress(), req.decoderResult().cause());
+            ReferenceCountUtil.release(req);
+            ctx.close();
+            return;
+        }
+        if (routeRequest(ctx, req)) {
+            encodeAndDispatch(ctx, req);
+            if (req instanceof LastHttpContent && pendingUpgrade) {
+                completeUpgrade(ctx);
+            }
+            return;
+        }
+        if (req instanceof HttpContent && localResponder != null && localResponder.onContent(ctx, (HttpContent) req)) {
+            localResponder = null;
+        }
+    }
+
+    private void handleHttpContent(ChannelHandlerContext ctx, HttpContent content) throws Exception {
+        if (content.decoderResult().isFailure()) {
+            logger.debug("[http] failed to decode request content, remote={}: {}", ctx.channel().remoteAddress(), content.decoderResult().cause());
+            content.release();
+            ctx.close();
+            return;
+        }
+        if (localResponder != null) {
+            if (localResponder.onContent(ctx, content)) {
+                localResponder = null;
+            }
+            return;
+        }
+        boolean isLast = content instanceof LastHttpContent;
+        encodeAndDispatch(ctx, content);
+        if (isLast && pendingUpgrade) {
+            completeUpgrade(ctx);
+        }
     }
 
     /**
@@ -163,24 +178,17 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
         Channel serverChannel = StringUtils.hasText(domain) ? ServerChannelCache.getServerDomainChannelMap().get(domain) : null;
         if (serverChannel == null || !serverChannel.isOpen()) {
             session.close(ctx);
+            if (!ctx.channel().isOpen()) {
+                localResponder = LocalResponder.discard();
+                return false;
+            }
             localResponder = LocalResponder.index(req);
             return false;
         }
 
         String token = ServerChannelCache.getServerDomainToken().get(domain);
         if (token != null && !AuthGuard.hasValidCookie(req, token)) {
-            if (!Objects.equals(domain, session.domain)) {
-                session.close(ctx);
-            }
-            if (AuthGuard.isLoginFormCandidate(req)) {
-                ByteBuf bodyBuf = (req instanceof FullHttpRequest) ? null : ctx.alloc().buffer(256);
-                localResponder = LocalResponder.authLogin(req, token, bodyBuf);
-            } else if (HttpUtil.isTransferEncodingChunked(req) || HttpUtil.getContentLength(req, 0) > 0) {
-                AuthGuard.renderLoginPage(ctx, req, "", true);
-                localResponder = LocalResponder.discard();
-            } else {
-                localResponder = LocalResponder.authLogin(req, token, null);
-            }
+            routeAuthLogin(ctx, req, token);
             return false;
         }
 
@@ -190,6 +198,26 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
         }
         pendingUpgrade = req.headers().contains(HttpHeaderNames.UPGRADE);
         return true;
+    }
+
+    private void routeAuthLogin(ChannelHandlerContext ctx, HttpRequest req, String token) {
+        // 切入本地鉴权响应前无条件关闭旧后端会话，避免同域 Keep-Alive 残留 autoRead=false 或响应字节交错
+        session.close(ctx);
+        if (!ctx.channel().isOpen()) {
+            localResponder = LocalResponder.discard();
+            return;
+        }
+        if (AuthGuard.isLoginFormCandidate(req)) {
+            ByteBuf bodyBuf = (req instanceof FullHttpRequest) ? null : ctx.alloc().buffer(256);
+            localResponder = LocalResponder.authLogin(req, token, bodyBuf);
+            return;
+        }
+        if (HttpUtil.isTransferEncodingChunked(req) || HttpUtil.getContentLength(req, 0) > 0) {
+            AuthGuard.renderLoginPage(ctx, req, "", true);
+            localResponder = LocalResponder.discard();
+            return;
+        }
+        localResponder = LocalResponder.authLogin(req, token, null);
     }
 
     private void encodeAndDispatch(ChannelHandlerContext ctx, Object httpObj) throws Exception {
@@ -237,6 +265,7 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
         private String domain;
         private Channel serverChannel;
         private String sessionId;
+        private ServerSession activeSession;
         private long seq;
         private boolean active;
         private boolean connected;
@@ -251,6 +280,9 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
                 return true;
             }
             close(ctx);
+            if (!ctx.channel().isOpen()) {
+                return false;
+            }
             Map<String, Channel> channels = targetServer.attr(Server.CHANNELS).get();
             if (channels == null || !targetServer.isActive()) {
                 ctx.close();
@@ -263,9 +295,8 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
             connected = false;
 
             ctx.channel().config().setAutoRead(false);
-            ctx.channel().attr(Server.CHANNEL_ID).set(sessionId);
-            ctx.channel().attr(Server.SERVER_ID).set(targetServer.id().asLongText());
-            ctx.channel().attr(Server.RULE_KEY).set(TrafficStatsCache.ruleKey(ProxyType.HTTP, 0, targetDomain));
+            String ruleKey = TrafficStatsCache.ruleKey(ProxyType.HTTP, 0, targetDomain);
+            activeSession = ServerSession.open(ctx.channel(), targetServer, sessionId, ruleKey);
             channels.put(sessionId, ctx.channel());
 
             RemoteConfig remoteConfig = new RemoteConfig();
@@ -290,10 +321,19 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
             return true;
         }
 
-        void onConnected(ChannelHandlerContext ctx) {
+        void onConnected(ChannelHandlerContext ctx, String eventChannelId, Channel eventTunnel) {
+            if (!isConnecting(eventChannelId)) {
+                return;
+            }
             cancelConnectTimeout();
-            Channel tunnel = ctx.channel().attr(Server.PROXY).get();
-            if (tunnel == null) {
+            Channel activeTunnel = ctx.channel().attr(Server.PROXY).get();
+            if (activeTunnel == null) {
+                // 交接窗口内后端已正常断开并进入 closeAfterDrain，仅释放待发缓冲，不提前强关也不再开读
+                releasePending();
+                return;
+            }
+            if (!activeTunnel.isActive()) {
+                releasePending();
                 ctx.close();
                 return;
             }
@@ -304,9 +344,11 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
                     buf.release();
                     continue;
                 }
-                dispatchData(tunnel, buf);
+                dispatchData(activeTunnel, buf);
             }
-            ServerSessions.resumeReadIfAllowed(ctx.channel(), tunnel);
+            if (activeSession != null) {
+                activeSession.resumeReadIfAllowed(activeTunnel);
+            }
         }
 
         void send(ChannelHandlerContext ctx, ByteBuf data) {
@@ -328,18 +370,32 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
         }
 
         void close(ChannelHandlerContext ctx) {
+            boolean hadActiveSession = active;
+            ServerSession closingSession = activeSession;
             cancelConnectTimeout();
+            releasePending();
+            domain = null;
+            serverChannel = null;
+            sessionId = null;
+            activeSession = null;
+            active = false;
+            connected = false;
+            long discarded = closingSession != null ? closingSession.close() : 0L;
+            if (discarded > 0 && ctx.channel().isOpen()) {
+                // 上一会话仍有未排空的响应字节被丢弃，无法继续在 Keep-Alive 连接上拼接新响应，直接以 RST 中止
+                logger.debug("[http] discarded {} undrained bytes while switching session, resetting channel {}", discarded, ctx.channel());
+                ChannelUtils.reset(ctx.channel());
+            } else if (hadActiveSession && ctx.channel().isOpen()) {
+                // 恢复上一会话可能残留的 autoRead=false，避免切换至本地响应时卡住
+                ctx.channel().config().setAutoRead(true);
+            }
+        }
+
+        private void releasePending() {
             ByteBuf buf;
             while ((buf = pending.poll()) != null) {
                 buf.release();
             }
-            ServerSessions.releaseBuffer(ctx.channel());
-            ServerSessions.unbind(ctx.channel(), serverChannel, sessionId);
-            domain = null;
-            serverChannel = null;
-            sessionId = null;
-            active = false;
-            connected = false;
         }
 
         private void cancelConnectTimeout() {
@@ -350,14 +406,11 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
         }
 
         private void dispatchData(Channel tunnel, ByteBuf data) {
-            if (serverChannel == null || sessionId == null) {
+            if (activeSession == null) {
                 data.release();
                 return;
             }
-            String serverId = serverChannel.id().asLongText();
-            TrafficStatsCache.recordIn(serverId, TrafficStatsCache.ruleKey(ProxyType.HTTP, 0, domain), data.readableBytes());
-            Meta meta = new Meta().setChannelId(sessionId).setServerId(serverId);
-            tunnel.writeAndFlush(new Message(MessageType.TYPE_DATA, meta, data));
+            activeSession.forward(tunnel, data);
         }
     }
 
@@ -422,35 +475,38 @@ public class RequestHandler extends ChannelInboundHandlerAdapter {
 
         private boolean handleAuthContent(ChannelHandlerContext ctx, ByteBuf chunk, boolean isLast) throws Exception {
             if (bodyBuf == null) {
-                if (!isLast) {
-                    return false;
-                }
-                if (chunk.readableBytes() > AuthGuard.MAX_LOGIN_BODY_BYTES) {
-                    AuthGuard.renderLoginPage(ctx, req, "", false);
-                } else {
-                    AuthGuard.handleLoginBody(ctx, req, token, chunk);
-                }
+                return handleDirectAuthContent(ctx, chunk, isLast);
+            }
+            if (chunk.isReadable() && bodyBuf.readableBytes() + chunk.readableBytes() > AuthGuard.MAX_LOGIN_BODY_BYTES) {
+                AuthGuard.renderLoginPage(ctx, req, "", !isLast);
                 release();
-                return true;
+                if (!isLast) {
+                    mode = Mode.DISCARD;
+                }
+                return isLast;
             }
             if (chunk.isReadable()) {
-                if (bodyBuf.readableBytes() + chunk.readableBytes() > AuthGuard.MAX_LOGIN_BODY_BYTES) {
-                    AuthGuard.renderLoginPage(ctx, req, "", !isLast);
-                    release();
-                    if (isLast) {
-                        return true;
-                    }
-                    mode = Mode.DISCARD;
-                    return false;
-                }
                 bodyBuf.writeBytes(chunk);
             }
-            if (isLast) {
-                AuthGuard.handleLoginBody(ctx, req, token, bodyBuf);
-                release();
-                return true;
+            if (!isLast) {
+                return false;
             }
-            return false;
+            AuthGuard.handleLoginBody(ctx, req, token, bodyBuf);
+            release();
+            return true;
+        }
+
+        private boolean handleDirectAuthContent(ChannelHandlerContext ctx, ByteBuf chunk, boolean isLast) throws Exception {
+            if (!isLast) {
+                return false;
+            }
+            if (chunk.readableBytes() > AuthGuard.MAX_LOGIN_BODY_BYTES) {
+                AuthGuard.renderLoginPage(ctx, req, "", false);
+            } else {
+                AuthGuard.handleLoginBody(ctx, req, token, chunk);
+            }
+            release();
+            return true;
         }
 
         void release() {

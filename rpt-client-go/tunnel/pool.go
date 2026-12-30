@@ -153,6 +153,11 @@ func (p *Pool) connect(stopCh chan struct{}, backoff int) {
 		return
 	}
 	p.mu.Lock()
+	if p.stopped || p.stopCh != stopCh {
+		p.mu.Unlock()
+		conn.Close()
+		return
+	}
 	clientKey, serverId := p.clientKey, p.serverId
 	p.mu.Unlock()
 	// 首个消息注册隧道归属，服务端据此绑定serverId与clientKey校验

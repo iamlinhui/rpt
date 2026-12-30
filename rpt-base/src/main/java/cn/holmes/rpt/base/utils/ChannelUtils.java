@@ -1,9 +1,14 @@
 package cn.holmes.rpt.base.utils;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelOption;
 
 public class ChannelUtils {
+
+    private static final int COMPACT_MIN_CAPACITY = 2048;
 
     /**
      * 以 RST 方式立即关闭连接并丢弃未写出的数据，用于数据流已不完整的场景。
@@ -21,4 +26,19 @@ public class ChannelUtils {
         channel.close();
     }
 
+    /**
+     * 复制固定大接收缓冲（如 64KB UDP 接收缓冲）中的小包，避免微包长期钉住整块直接内存。
+     */
+    public static ByteBuf compactCopy(ByteBufAllocator alloc, ByteBuf data) {
+        int size = data.readableBytes();
+        if (size == 0) {
+            return Unpooled.EMPTY_BUFFER;
+        }
+        if (data.capacity() > Math.max(COMPACT_MIN_CAPACITY, size * 2)) {
+            ByteBuf copy = alloc.buffer(size);
+            copy.writeBytes(data, data.readerIndex(), size);
+            return copy;
+        }
+        return data.retainedDuplicate();
+    }
 }

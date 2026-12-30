@@ -13,6 +13,10 @@ import java.nio.charset.StandardCharsets;
 
 public class ProtostuffDataInputStream implements ObjectInputStream {
 
+    private static final int MAX_CLASS_NAME_LENGTH = 256;
+
+    private static final int MAX_BYTES_LENGTH = 16 * 1024 * 1024;
+
     private final DataInputStream dis;
 
     public ProtostuffDataInputStream(InputStream inputStream) {
@@ -28,7 +32,7 @@ public class ProtostuffDataInputStream implements ObjectInputStream {
         int classNameLength = dis.readInt();
         int bytesLength = dis.readInt();
 
-        if (classNameLength <= 0 || classNameLength > 256 || bytesLength < 0) {
+        if (classNameLength <= 0 || classNameLength > MAX_CLASS_NAME_LENGTH || bytesLength < 0 || bytesLength > MAX_BYTES_LENGTH) {
             throw new IOException("Invalid protostuff header");
         }
 
@@ -77,17 +81,17 @@ public class ProtostuffDataInputStream implements ObjectInputStream {
     @Override
     public byte[] readBytes() throws IOException {
         int length = dis.readInt();
+        if (length < 0 || length > MAX_BYTES_LENGTH) {
+            throw new IOException("Invalid protostuff bytes length: " + length);
+        }
         byte[] bytes = new byte[length];
-        dis.read(bytes, 0, length);
+        dis.readFully(bytes, 0, length);
         return bytes;
     }
 
     @Override
     public String readUTF() throws IOException {
-        int length = dis.readInt();
-        byte[] bytes = new byte[length];
-        dis.read(bytes, 0, length);
-        return new String(bytes);
+        return new String(readBytes(), StandardCharsets.UTF_8);
     }
 
     @Override

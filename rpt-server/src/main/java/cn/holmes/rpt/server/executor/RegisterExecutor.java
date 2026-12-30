@@ -11,20 +11,16 @@ import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
 import cn.holmes.rpt.base.utils.StringUtils;
-import cn.holmes.rpt.base.utils.TransportFactory;
 import cn.holmes.rpt.server.cache.ServerChannelCache;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
 import cn.holmes.rpt.server.handler.Socks5Handler;
 import cn.holmes.rpt.server.handler.TcpHandler;
-import cn.holmes.rpt.server.handler.UdpHandler;
-import cn.holmes.rpt.server.session.UdpSessionQuota;
-import cn.holmes.rpt.server.utils.IpCountryFilter;
-import io.netty.bootstrap.Bootstrap;
-import io.netty.bootstrap.ServerBootstrap;
-import io.netty.channel.*;
-import io.netty.channel.socket.DatagramChannel;
-import io.netty.channel.socket.SocketChannel;
-import io.netty.handler.ipfilter.RuleBasedIpFilter;
+import cn.holmes.rpt.server.transport.ProxyPortBinder;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPipeline;
 import io.netty.handler.timeout.IdleStateHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,38 +34,16 @@ public class RegisterExecutor implements MessageExecutor {
 
     private static final long REGISTRATION_TIMEOUT_SECONDS = 3;
 
-    private static final int MAX_DATAGRAM_SIZE = 65535;
-
-    private static final int UDP_SOCKET_BUFFER_SIZE = 8 * 1024 * 1024;
-
     private final Logger logger = LoggerFactory.getLogger(RegisterExecutor.class);
 
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
+    private final ProxyPortBinder portBinder;
 
-    private EventLoopGroup remoteBossGroup;
-
-    private EventLoopGroup remoteWorkerGroup;
-
-    private final UdpSessionQuota udpSessionQuota = new UdpSessionQuota();
-
-    private synchronized void ensureEventLoopGroups() {
-        if (remoteBossGroup == null || remoteBossGroup.isShuttingDown() || remoteBossGroup.isShutdown()) {
-            remoteBossGroup = TransportFactory.newEventLoopGroup(1);
-        }
-        if (remoteWorkerGroup == null || remoteWorkerGroup.isShuttingDown() || remoteWorkerGroup.isShutdown()) {
-            remoteWorkerGroup = TransportFactory.newEventLoopGroup();
-        }
+    public RegisterExecutor() {
+        this(ProxyPortBinder.getInstance());
     }
 
-    public synchronized void shutdown() {
-        if (remoteBossGroup != null) {
-            remoteBossGroup.shutdownGracefully();
-            remoteBossGroup = null;
-        }
-        if (remoteWorkerGroup != null) {
-            remoteWorkerGroup.shutdownGracefully();
-            remoteWorkerGroup = null;
-        }
+    RegisterExecutor(ProxyPortBinder portBinder) {
+        this.portBinder = portBinder;
     }
 
     @Override
@@ -78,9 +52,9 @@ public class RegisterExecutor implements MessageExecutor {
     }
 
     @Override
-    public void execute(ChannelHandlerContext context, Message message) throws Exception {
+    public void execute(ChannelHandlerContext context, Message message) {
         Meta meta = message.getMeta();
-        if (Objects.isNull(meta)) {
+        if (meta == null) {
             context.close();
             return;
         }
@@ -276,11 +250,12 @@ public class RegisterExecutor implements MessageExecutor {
         }
         if (meta.isConnection()) {
             logger.info("[register] authorization succeeded, clientKey: {}", meta.getClientKey());
-            ServerChannelCache.getServerChannelMap().put(serverChannel.id().asLongText(), serverChannel);
-            serverChannel.attr(Server.SERVER_ID).set(serverChannel.id().asLongText());
+            String serverId = serverChannel.id().asLongText();
+            ServerChannelCache.getServerChannelMap().put(serverId, serverChannel);
+            serverChannel.attr(Server.SERVER_ID).set(serverId);
             serverChannel.attr(Server.CHANNELS).setIfAbsent(new ConcurrentHashMap<>(1024));
             serverChannel.attr(Server.CONNECT_TIME).set(System.currentTimeMillis());
-            TrafficStatsCache.registerClient(serverChannel.id().asLongText(), meta.getRemoteConfigList());
+            TrafficStatsCache.registerClient(serverId, meta.getRemoteConfigList());
         }
         Message response = new Message();
         response.setType(MessageType.TYPE_AUTH);
@@ -296,19 +271,14 @@ public class RegisterExecutor implements MessageExecutor {
         serverChannel.attr(Server.DOMAIN).setIfAbsent(new CopyOnWriteArrayList<>());
         String domain = normalizeDomain(remoteConfig.getDomain());
         logger.info("[register] binding domain [{}]", domain);
-        // 域名不区分大小写；compute 原子完成冲突检查和绑定。
-        ServerChannelCache.getServerDomainChannelMap().compute(domain, (key, channel) -> {
-            if (channel != null) {
-                registration.meta.setConnection(false).addRemoteResult(String.format("Domain [%s] is already bound on server", key));
-                return channel;
-            }
-            serverChannel.attr(Server.DOMAIN).get().add(key);
-            if (StringUtils.hasText(remoteConfig.getToken())) {
-                ServerChannelCache.getServerDomainToken().put(key, remoteConfig.getToken());
-            }
-            registration.meta.addRemoteResult(String.format("Domain [%s] bound on server", key));
-            return serverChannel;
-        });
+        // 域名不区分大小写；在 ServerChannelCache 同一 key 锁内原子完成冲突检查、绑定与 token 同步。
+        if (!ServerChannelCache.bindDomain(domain, serverChannel, remoteConfig.getToken())) {
+            registration.meta.setConnection(false).addRemoteResult(String.format("Domain [%s] is already bound on server", domain));
+            registration.completeOne();
+            return;
+        }
+        serverChannel.attr(Server.DOMAIN).get().add(domain);
+        registration.meta.addRemoteResult(String.format("Domain [%s] bound on server", domain));
         registration.completeOne();
     }
 
@@ -328,45 +298,21 @@ public class RegisterExecutor implements MessageExecutor {
     private void bindTcpPort(RegistrationTask registration, RemoteConfig remoteConfig, ProxyType proxyType, Consumer<ChannelPipeline> pipelineInitializer) {
         Channel serverChannel = registration.serverChannel;
         serverChannel.attr(Server.TCP_PORT_CHANNEL_FUTURE).setIfAbsent(new ConcurrentHashMap<>());
-        ensureEventLoopGroups();
-
-        ServerConfig serverConfig = ConfigHolder.getServerConfig();
-        ServerBootstrap remoteBootstrap = new ServerBootstrap();
-        // 允许端口复用，解决快速重连时端口未释放的问题。
-        remoteBootstrap.group(remoteBossGroup, remoteWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).option(ChannelOption.SO_REUSEADDR, true).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
-            @Override
-            public void initChannel(SocketChannel channel) {
-                if (ConfigHolder.getServerConfig().ipFilterEnabled()) {
-                    channel.pipeline().addLast(ruleBasedIpFilter);
-                }
-                pipelineInitializer.accept(channel.pipeline());
-            }
-        });
-
-        logger.info("[register] binding {} port [{}]", proxyType, remoteConfig.getRemotePort());
         Map<Integer, ChannelFuture> portMap = serverChannel.attr(Server.TCP_PORT_CHANNEL_FUTURE).get();
-        remoteBootstrap.bind(serverConfig.getServerIp(), remoteConfig.getRemotePort()).addListener((ChannelFutureListener) future -> registration.completeBind(future, remoteConfig, proxyType, portMap));
+        ServerConfig serverConfig = ConfigHolder.getServerConfig();
+        logger.info("[register] binding {} port [{}]", proxyType, remoteConfig.getRemotePort());
+        portBinder.bindTcp(serverConfig.getServerIp(), remoteConfig.getRemotePort(), pipelineInitializer)
+            .addListener((ChannelFutureListener) future -> registration.completeBind(future, remoteConfig, proxyType, portMap));
     }
 
     private void registerUdp(RegistrationTask registration, RemoteConfig remoteConfig) {
         Channel serverChannel = registration.serverChannel;
         serverChannel.attr(Server.UDP_PORT_CHANNEL_FUTURE).setIfAbsent(new ConcurrentHashMap<>());
-        ensureEventLoopGroups();
-
-        ServerConfig serverConfig = ConfigHolder.getServerConfig();
-        Bootstrap udpBootstrap = new Bootstrap();
-        udpBootstrap.group(remoteWorkerGroup).channel(TransportFactory.datagramChannelClass())
-            // 数据报读缓冲固定 64KB：adaptive 在满载下翻倍/收缩会导致大包间歇性截断。
-            .option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(MAX_DATAGRAM_SIZE)).option(ChannelOption.SO_RCVBUF, UDP_SOCKET_BUFFER_SIZE).option(ChannelOption.SO_SNDBUF, UDP_SOCKET_BUFFER_SIZE).handler(new ChannelInitializer<DatagramChannel>() {
-                @Override
-                protected void initChannel(DatagramChannel channel) {
-                    channel.pipeline().addLast(new UdpHandler(serverChannel, remoteConfig, udpSessionQuota));
-                }
-            });
-
-        logger.info("[register] binding UDP port [{}]", remoteConfig.getRemotePort());
         Map<Integer, ChannelFuture> portMap = serverChannel.attr(Server.UDP_PORT_CHANNEL_FUTURE).get();
-        udpBootstrap.bind(serverConfig.getServerIp(), remoteConfig.getRemotePort()).addListener((ChannelFutureListener) future -> registration.completeBind(future, remoteConfig, ProxyType.UDP, portMap));
+        ServerConfig serverConfig = ConfigHolder.getServerConfig();
+        logger.info("[register] binding UDP port [{}]", remoteConfig.getRemotePort());
+        portBinder.bindUdp(serverConfig.getServerIp(), remoteConfig.getRemotePort(), serverChannel, remoteConfig)
+            .addListener((ChannelFutureListener) future -> registration.completeBind(future, remoteConfig, ProxyType.UDP, portMap));
     }
 
     /**

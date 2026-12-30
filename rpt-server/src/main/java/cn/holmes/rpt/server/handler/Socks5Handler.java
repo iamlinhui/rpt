@@ -5,13 +5,12 @@ import cn.holmes.rpt.base.config.ProxyType;
 import cn.holmes.rpt.base.config.RemoteConfig;
 import cn.holmes.rpt.base.config.ServerConfig;
 import cn.holmes.rpt.base.protocol.ChannelEvent;
-import cn.holmes.rpt.base.protocol.Endpoint;
 import cn.holmes.rpt.base.protocol.Message;
 import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.protocol.Meta;
 import cn.holmes.rpt.base.utils.Attributes.Server;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
-import cn.holmes.rpt.server.session.ServerSessions;
+import cn.holmes.rpt.server.session.ServerSession;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
@@ -54,6 +53,7 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
     private final Channel serverChannel;
     private final RemoteConfig remoteConfig;
     private final boolean requireAuth;
+    private ServerSession session;
     private ScheduledFuture<?> connectTimeoutFuture;
     private Stage stage = Stage.HANDSHAKING;
 
@@ -71,16 +71,32 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
     }
 
     @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+        if (session != null) {
+            session.drain();
+        }
+        super.channelWritabilityChanged(ctx);
+    }
+
+    @Override
     protected void channelRead0(ChannelHandlerContext ctx, Socks5Message msg) {
+        if (stage != Stage.HANDSHAKING || msg.decoderResult().isFailure()) {
+            ctx.close();
+            return;
+        }
         if (msg instanceof Socks5InitialRequest) {
             handleInit(ctx, (Socks5InitialRequest) msg);
-        } else if (msg instanceof Socks5PasswordAuthRequest) {
-            handleAuth(ctx, (Socks5PasswordAuthRequest) msg);
-        } else if (msg instanceof Socks5CommandRequest) {
-            handleCmd(ctx, (Socks5CommandRequest) msg);
-        } else {
-            ctx.close();
+            return;
         }
+        if (msg instanceof Socks5PasswordAuthRequest) {
+            handleAuth(ctx, (Socks5PasswordAuthRequest) msg);
+            return;
+        }
+        if (msg instanceof Socks5CommandRequest) {
+            handleCmd(ctx, (Socks5CommandRequest) msg);
+            return;
+        }
+        ctx.close();
     }
 
     private void handleInit(ChannelHandlerContext ctx, Socks5InitialRequest req) {
@@ -127,13 +143,13 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
             return;
         }
         stage = Stage.CONNECTING;
+        // 握手读取阶段结束，移除固定 10s 读超时，由下方 tcpConnectTimeout 独立控制目标建连超时
+        removeIfPresent(ctx.pipeline(), NAME_TIMEOUT);
         String channelId = ctx.channel().id().asLongText();
         ctx.channel().config().setAutoRead(false);
-        ctx.channel().attr(Server.DYNAMIC_TARGET).set(new Endpoint(host, port));
         ctx.channel().attr(Server.PROXY_TYPE).set(ProxyType.SOCKS5);
-        ctx.channel().attr(Server.CHANNEL_ID).set(channelId);
-        ctx.channel().attr(Server.SERVER_ID).set(serverChannel.id().asLongText());
-        ctx.channel().attr(Server.RULE_KEY).set(TrafficStatsCache.ruleKey(ProxyType.SOCKS5, remoteConfig != null ? remoteConfig.getRemotePort() : 0, null));
+        String ruleKey = TrafficStatsCache.ruleKey(ProxyType.SOCKS5, remoteConfig != null ? remoteConfig.getRemotePort() : 0, null);
+        session = ServerSession.open(ctx.channel(), serverChannel, channelId, ruleKey);
         channels.put(channelId, ctx.channel());
 
         RemoteConfig targetConfig = new RemoteConfig();
@@ -175,18 +191,17 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
             return;
         }
         stage = Stage.RESPONDING;
-        Channel tunnel = ctx.channel().attr(Server.PROXY).get();
         ctx.writeAndFlush(new DefaultSocks5CommandResponse(Socks5CommandStatus.SUCCESS, Socks5AddressType.IPv4))
                 .addListener((ChannelFutureListener) future -> {
                     if (!future.isSuccess()) {
                         ctx.close();
                         return;
                     }
-                    handoffToTcp(ctx, tunnel);
+                    handoffToTcp(ctx);
                 });
     }
 
-    private void handoffToTcp(ChannelHandlerContext ctx, Channel tunnel) {
+    private void handoffToTcp(ChannelHandlerContext ctx) {
         if (stage != Stage.RESPONDING) {
             return;
         }
@@ -195,16 +210,24 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
         ServerConfig serverConfig = ConfigHolder.getServerConfig();
         long idleTimeout = serverConfig != null ? serverConfig.getTcpIdleTimeout() : 600;
         ChannelPipeline pipeline = ctx.pipeline();
-        pipeline.addLast(new TcpHandler(serverChannel, remoteConfig, true));
+        ServerSession activeSession = session;
+        session = null;
+        pipeline.addLast(TcpHandler.relay(activeSession));
         removeIfPresent(pipeline, NAME_CMD_DECODER);
         removeIfPresent(pipeline, NAME_ENCODER);
+        IdleStateHandler idleHandler = new IdleStateHandler(0, 0, idleTimeout, TimeUnit.SECONDS);
         if (pipeline.get(NAME_TIMEOUT) != null) {
-            pipeline.replace(NAME_TIMEOUT, NAME_IDLE, new IdleStateHandler(0, 0, idleTimeout, TimeUnit.SECONDS));
+            pipeline.replace(NAME_TIMEOUT, NAME_IDLE, idleHandler);
+        } else {
+            pipeline.addFirst(NAME_IDLE, idleHandler);
         }
         if (pipeline.context(this) != null) {
             pipeline.remove(this);
         }
-        ServerSessions.resumeReadIfAllowed(ctx.channel(), tunnel);
+        if (activeSession != null) {
+            // 读取实时绑定态：若交接期间对端已发 TYPE_DISCONNECTED 进入排空关闭，PROXY 已清空，不再误开 autoRead
+            activeSession.resumeReadIfAllowed(ctx.channel().attr(Server.PROXY).get());
+        }
     }
 
     private void failCommand(ChannelHandlerContext ctx, Socks5CommandStatus status) {
@@ -214,7 +237,10 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
         }
         stage = Stage.CLOSED;
         TrafficStatsCache.recordConnectFailure();
-        ServerSessions.unbind(ctx.channel(), serverChannel, ctx.channel().id().asLongText());
+        if (session != null) {
+            session.close();
+            session = null;
+        }
         failAndClose(ctx, new DefaultSocks5CommandResponse(status, Socks5AddressType.IPv4));
     }
 
@@ -223,7 +249,10 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
         cancelConnectTimeout();
         if (stage == Stage.CONNECTING || stage == Stage.RESPONDING) {
             stage = Stage.CLOSED;
-            ServerSessions.unbind(ctx.channel(), serverChannel, ctx.channel().id().asLongText());
+            if (session != null) {
+                session.close();
+                session = null;
+            }
         }
         super.channelInactive(ctx);
     }
@@ -235,7 +264,7 @@ public class Socks5Handler extends SimpleChannelInboundHandler<Socks5Message> {
         }
     }
 
-    private static void removeIfPresent(ChannelPipeline pipeline, String name) {
+    private void removeIfPresent(ChannelPipeline pipeline, String name) {
         if (pipeline.get(name) != null) {
             pipeline.remove(name);
         }

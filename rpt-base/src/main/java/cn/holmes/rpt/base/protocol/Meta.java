@@ -28,6 +28,14 @@ public class Meta {
         this.remoteConfigList = Collections.singletonList(remoteConfig);
     }
 
+    public static Meta routing(String channelId, String serverId) {
+        return new Meta().setChannelId(channelId).setServerId(serverId);
+    }
+
+    public Meta routingOnly() {
+        return routing(channelId, serverId);
+    }
+
     public String getClientKey() {
         return clientKey;
     }

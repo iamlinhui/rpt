@@ -1,5 +1,7 @@
 package cn.holmes.rpt.base.config;
 
+import cn.holmes.rpt.base.mux.Watermarks;
+
 import java.util.List;
 
 public class ClientConfig {
@@ -145,5 +147,9 @@ public class ClientConfig {
 
     public void setBufferLimit(long bufferLimit) {
         this.bufferLimit = bufferLimit;
+    }
+
+    public Watermarks watermarks() {
+        return Watermarks.of(highWater, lowWater, capacity, bufferLimit);
     }
 }

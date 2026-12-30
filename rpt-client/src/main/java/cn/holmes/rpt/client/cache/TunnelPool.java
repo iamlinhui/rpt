@@ -171,36 +171,50 @@ public class TunnelPool {
         }
         Bootstrap bootstrap = application.bootstrap();
         bootstrap.connect(clientConfig.getServerIp(), clientConfig.getServerPort()).addListener((ChannelFutureListener) future -> {
-            if (future.isSuccess()) {
-                Channel tunnel = future.channel();
-                synchronized (poolLock) {
-                    if (gen != generation || !control.isActive()) {
-                        tunnel.close();
-                        return;
-                    }
-                    tunnel.attr(Client.CONTROL).set(control);
-                    tunnel.attr(Client.STREAM_SET).setIfAbsent(ConcurrentHashMap.newKeySet());
-                    tunnels.add(tunnel);
-                }
-                // 首个消息注册隧道归属，服务端据此绑定serverId与clientKey校验
-                Message message = new Message();
-                message.setType(MessageType.TYPE_TUNNEL);
-                message.setMeta(new Meta().setClientKey(clientConfig.getClientKey()).setServerId(serverId));
-                tunnel.writeAndFlush(message);
-                logger.info("[tunnel] shared data tunnel established, current count: {}", tunnels.size());
+            if (!future.isSuccess()) {
+                handleConnectFailure(control, serverId, gen, backoff, future.cause());
                 return;
             }
-            if (!control.isActive()) {
+            Channel tunnel = future.channel();
+            if (!isCurrentGeneration(control, gen)) {
+                tunnel.close();
                 return;
             }
+            tunnel.attr(Client.CONTROL).set(control);
+            tunnel.attr(Client.STREAM_SET).setIfAbsent(ConcurrentHashMap.newKeySet());
+            // 先于入池写出 TYPE_TUNNEL，保证服务端在该隧道收到任何 TYPE_CONNECTED 前先完成归属注册
+            Message message = new Message();
+            message.setType(MessageType.TYPE_TUNNEL);
+            message.setMeta(new Meta().setClientKey(clientConfig.getClientKey()).setServerId(serverId));
+            tunnel.writeAndFlush(message);
+            int currentCount;
             synchronized (poolLock) {
-                if (gen != generation) {
+                if (gen != generation || !control.isActive()) {
+                    tunnel.close();
                     return;
                 }
+                tunnels.add(tunnel);
+                currentCount = tunnels.size();
             }
-            int retryTime = Math.min(backoff + 3, RECONNECT_BACKOFF_LIMIT);
-            logger.info("[tunnel] failed to establish shared data tunnel: {}, retrying in {}s", future.cause().getMessage(), retryTime);
-            control.eventLoop().schedule(() -> connect(control, serverId, gen, retryTime), retryTime, TimeUnit.SECONDS);
+            logger.info("[tunnel] shared data tunnel established, current count: {}", currentCount);
         });
+    }
+
+    private boolean isCurrentGeneration(Channel control, long gen) {
+        if (!control.isActive()) {
+            return false;
+        }
+        synchronized (poolLock) {
+            return gen == generation;
+        }
+    }
+
+    private void handleConnectFailure(Channel control, String serverId, long gen, int backoff, Throwable cause) {
+        if (!isCurrentGeneration(control, gen)) {
+            return;
+        }
+        int retryTime = Math.min(backoff + 3, RECONNECT_BACKOFF_LIMIT);
+        logger.info("[tunnel] failed to establish shared data tunnel: {}, retrying in {}s", cause.getMessage(), retryTime);
+        control.eventLoop().schedule(() -> connect(control, serverId, gen, retryTime), retryTime, TimeUnit.SECONDS);
     }
 }

@@ -4,13 +4,11 @@ import cn.holmes.rpt.base.bootstrap.Application;
 import cn.holmes.rpt.base.coder.MessageCodec;
 import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.config.ServerConfig;
-import cn.holmes.rpt.base.executor.MessageExecutorFactory;
 import cn.holmes.rpt.base.handler.IdleCheckHandler;
-import cn.holmes.rpt.base.protocol.MessageType;
 import cn.holmes.rpt.base.utils.ResourceUtils;
 import cn.holmes.rpt.base.utils.TransportFactory;
-import cn.holmes.rpt.server.executor.RegisterExecutor;
 import cn.holmes.rpt.server.handler.ServerHandler;
+import cn.holmes.rpt.server.transport.ProxyPortBinder;
 import cn.holmes.rpt.server.utils.IpCountryFilter;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelFutureListener;
@@ -39,7 +37,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
     private final ServerBootstrap bootstrap = new ServerBootstrap();
     private final EventLoopGroup serverBossGroup = TransportFactory.newEventLoopGroup(1);
     private final EventLoopGroup serverWorkerGroup = TransportFactory.newEventLoopGroup();
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
 
     public static void main(String[] args) throws Exception {
         Application.run(args, new ServerApplication(), new HttpApplication(), new DashboardApplication());
@@ -90,8 +88,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
 
     @Override
     public void stop() {
-        RegisterExecutor executor = MessageExecutorFactory.getExecutor(MessageType.TYPE_REGISTER);
-        executor.shutdown();
+        ProxyPortBinder.getInstance().shutdown();
         serverBossGroup.shutdownGracefully();
         serverWorkerGroup.shutdownGracefully();
     }
@@ -101,7 +98,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
         return bootstrap;
     }
 
-    private static SslContext buildServerSslContext() throws IOException {
+    private SslContext buildServerSslContext() throws IOException {
         ServerConfig serverConfig = ConfigHolder.getServerConfig();
         String serverCaPath = Optional.ofNullable(serverConfig.getServerCaPath()).orElse("ca.crt");
         String serverCertPath = Optional.ofNullable(serverConfig.getServerCertPath()).orElse("server.crt");

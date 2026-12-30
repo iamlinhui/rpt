@@ -25,11 +25,16 @@ public class DashboardApplication extends Application<ServerBootstrap> {
     private static final Logger logger = LoggerFactory.getLogger(DashboardApplication.class);
 
     private final ServerBootstrap bootstrap = new ServerBootstrap();
-    private final EventLoopGroup bossGroup = TransportFactory.newEventLoopGroup(1);
-    private final EventLoopGroup workerGroup = TransportFactory.newEventLoopGroup(2);
+    private EventLoopGroup bossGroup;
+    private EventLoopGroup workerGroup;
 
     @Override
     public Application<ServerBootstrap> build() throws IOException {
+        if (ConfigHolder.getServerConfig().getDashboardPort() == 0) {
+            return this;
+        }
+        bossGroup = TransportFactory.newEventLoopGroup(1);
+        workerGroup = TransportFactory.newEventLoopGroup(2);
         bootstrap.group(bossGroup, workerGroup).channel(TransportFactory.serverSocketChannelClass())
                 .childOption(ChannelOption.TCP_NODELAY, true)
                 .childOption(ChannelOption.SO_KEEPALIVE, true)
@@ -50,7 +55,6 @@ public class DashboardApplication extends Application<ServerBootstrap> {
         ServerConfig serverConfig = ConfigHolder.getServerConfig();
         int dashboardPort = serverConfig.getDashboardPort();
         if (dashboardPort == 0) {
-            this.stop();
             return;
         }
         bootstrap.bind(serverConfig.getServerIp(), dashboardPort).addListener((ChannelFutureListener) future -> {
@@ -65,8 +69,12 @@ public class DashboardApplication extends Application<ServerBootstrap> {
 
     @Override
     public void stop() {
-        bossGroup.shutdownGracefully();
-        workerGroup.shutdownGracefully();
+        if (bossGroup != null) {
+            bossGroup.shutdownGracefully();
+        }
+        if (workerGroup != null) {
+            workerGroup.shutdownGracefully();
+        }
     }
 
     @Override
@@ -74,4 +82,3 @@ public class DashboardApplication extends Application<ServerBootstrap> {
         return bootstrap;
     }
 }
-

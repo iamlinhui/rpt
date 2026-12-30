@@ -12,8 +12,8 @@ import cn.holmes.rpt.base.utils.Attributes;
 import cn.holmes.rpt.base.utils.ResourceUtils;
 import cn.holmes.rpt.base.utils.TransportFactory;
 import cn.holmes.rpt.client.cache.TunnelPool;
-import cn.holmes.rpt.client.executor.ConnectedExecutor;
 import cn.holmes.rpt.client.handler.ClientHandler;
+import cn.holmes.rpt.client.transport.LocalConnector;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
@@ -122,7 +122,7 @@ public class ClientApplication extends Application<Bootstrap> {
     @Override
     public void stop() {
         TunnelPool.getInstance().closeAll();
-        ConnectedExecutor.shutdown();
+        LocalConnector.getInstance().shutdown();
         clientWorkerGroup.shutdownGracefully();
     }
 

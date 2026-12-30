@@ -1,5 +1,7 @@
 package cn.holmes.rpt.base.mux;
 
+import cn.holmes.rpt.base.protocol.MessageType;
+import cn.holmes.rpt.base.utils.ChannelUtils;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -13,192 +15,167 @@ import java.util.Deque;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiConsumer;
-
-import cn.holmes.rpt.base.protocol.MessageType;
-import cn.holmes.rpt.base.utils.ChannelUtils;
+import java.util.function.Consumer;
 
 /**
  * 通道级带水位线缓冲区：隧道下行数据先入本通道队列，再按目标连接的可写性排空。
  * <p>
  * 共享隧道上一个慢通道不再拖停整条隧道——积压只堆在自己的队列里，达到高水位时
- * 通过 {@code onStateChange} 回调向对端发 TYPE_PAUSE / TYPE_RESUME：积压达到高水位时
- * 通知对端停止读取该通道的源数据，排空到低水位再恢复。
+ * 通过 {@code onSignal} 向对端发 TYPE_PAUSE / TYPE_RESUME：积压达高水位时暂停对端读取，
+ * 排空到低水位再恢复。
  * <p>
- * 线程模型：所有状态只在目标连接自己的 eventLoop 上访问，{@link #write} 从隧道
- * eventLoop 调用时会自动 hop 过去。因此队列用非线程安全的 {@link ArrayDeque} 即可，
- * 且天然保证写入顺序——若队列和直写分处两个线程，会出现后到的数据抢先写出的乱序。
+ * 线程模型：所有可变状态只在 {@code target.eventLoop()} 上访问，跨线程调用自动 hop 过去，
+ * 天然保证写入顺序与关闭排空顺序。
  * <p>
  * 关闭语义：对端正常结束（TYPE_DISCONNECTED）走 {@link #closeAfterDrain}，积压全部写出后再发 FIN；
- * 数据已不完整的场景（隧道断开、积压超绝对上限、排空停滞）走 {@link ChannelUtils#reset}，发 RST 让接收方感知失败，
- * 而不是用 FIN 把截断的流伪装成正常结束。
+ * 数据已不完整的场景（积压超绝对上限、排空停滞）走 {@link ChannelUtils#reset} 发 RST。
  */
 public final class ChannelBuffer {
 
     private static final Logger logger = LoggerFactory.getLogger(ChannelBuffer.class);
 
     /**
-     * 未配置绝对上限时取 capacity 的倍数
-     */
-    private static final int DEFAULT_LIMIT_FACTOR = 8;
-
-    /**
-     * 关闭排空的停滞超时：连续这么久没有任何字节写出才放弃，慢但持续读取的连接不受影响
-     */
-    private static final long DEFAULT_DRAIN_TIMEOUT_MILLIS = 30_000L;
-
-    /**
      * 停滞检测的采样次数（每个超时周期内）
      */
     private static final int DRAIN_CHECKS = 6;
 
+    private enum State {
+        OPEN, CLOSING, FINISHING, CLOSED
+    }
+
     private final Channel target;
 
-    private final long highWater;
+    private final Watermarks watermarks;
 
-    private final long lowWater;
-
-    private final long capacity;
-
-    private final long limit;
-
-    private final long drainTimeoutMillis;
-
-    private final BiConsumer<Channel, MessageType> onStateChange;
+    private final Consumer<MessageType> onSignal;
 
     /**
-     * 以下字段只在 target.eventLoop() 上读写
+     * 以下状态只在 target.eventLoop() 上读写
      */
     private final Deque<ByteBuf> pending = new ArrayDeque<>();
 
     private long bytes;
 
+    private State state = State.OPEN;
+
     private boolean paused;
-
-    private boolean closed;
-
-    private boolean closing;
-
-    private boolean finishing;
 
     private boolean warned;
 
-    private ScheduledFuture<?> drainWatchdog;
+    private DrainWatchdog watchdog;
 
-    private long lastRemaining;
-
-    private int stalledChecks;
-
-    public ChannelBuffer(Channel target, long highWater, long lowWater, long capacity, long limit, BiConsumer<Channel, MessageType> onStateChange) {
-        this(target, highWater, lowWater, capacity, limit, DEFAULT_DRAIN_TIMEOUT_MILLIS, onStateChange);
-    }
-
-    ChannelBuffer(Channel target, long highWater, long lowWater, long capacity, long limit, long drainTimeoutMillis, BiConsumer<Channel, MessageType> onStateChange) {
+    public ChannelBuffer(Channel target, Watermarks watermarks, Consumer<MessageType> onSignal) {
         this.target = target;
-        this.highWater = highWater;
-        this.lowWater = lowWater;
-        this.capacity = capacity;
-        this.limit = limit > 0 ? Math.max(limit, capacity) : capacity * DEFAULT_LIMIT_FACTOR;
-        this.drainTimeoutMillis = drainTimeoutMillis;
-        this.onStateChange = onStateChange;
+        this.watermarks = watermarks != null ? watermarks : Watermarks.DEFAULT;
+        this.onSignal = onSignal;
     }
 
     /**
      * 写入数据，可从任意线程调用（隧道 eventLoop）。data 的所有权移交给本缓冲区。
      */
     public void write(ByteBuf data) {
-        if (target.eventLoop().inEventLoop()) {
-            offerAndDrain(data);
+        if (!data.isReadable()) {
+            data.release();
             return;
         }
-        try {
-            target.eventLoop().execute(() -> offerAndDrain(data));
-        } catch (RejectedExecutionException e) {
-            // eventLoop已关闭，数据无处可去，释放引用避免泄漏
-            data.release();
-        }
+        runOnEventLoop(() -> offerAndDrain(data), data::release);
     }
 
     /**
-     * 排空积压，必须在 target.eventLoop() 上调用（目标连接可写性变化时）。
+     * 排空积压，目标连接可写性变化时调用。
      */
     public void drain() {
-        if (target.eventLoop().inEventLoop()) {
-            doDrain();
-            return;
-        }
-        target.eventLoop().execute(this::doDrain);
+        runOnEventLoop(this::doDrain, null);
     }
 
     /**
      * 对端正常结束该会话：停止读取目标连接，积压全部写出并刷到内核后再关闭。
-     * <p>
-     * 与 {@link #write} 同样 hop 到 target.eventLoop()，因此排在此前所有写入之后执行，不会越过积压数据。
      */
     public void closeAfterDrain() {
-        if (target.eventLoop().inEventLoop()) {
-            doCloseAfterDrain();
-            return;
-        }
-        try {
-            target.eventLoop().execute(this::doCloseAfterDrain);
-        } catch (RejectedExecutionException e) {
-            target.close();
-        }
+        runOnEventLoop(this::doCloseAfterDrain, target::close);
     }
 
     /**
-     * 释放全部积压，目标连接断开时调用。
+     * 释放全部积压（目标连接断开或 HTTP Keep-Alive 切换会话时调用）。
+     *
+     * @return 在 target.eventLoop() 上同步执行时返回被丢弃的未写出字节数；跨线程异步调度时返回 0
      */
-    public void release() {
+    public long release() {
         if (target.eventLoop().inEventLoop()) {
-            doRelease();
+            return doRelease();
+        }
+        runOnEventLoop(this::doRelease, () -> {
+            if (target.eventLoop().isTerminated()) {
+                doRelease();
+            }
+        });
+        return 0L;
+    }
+
+    private void runOnEventLoop(Runnable task, Runnable onRejected) {
+        if (target.eventLoop().inEventLoop()) {
+            task.run();
             return;
         }
-        target.eventLoop().execute(this::doRelease);
+        try {
+            target.eventLoop().execute(task);
+        } catch (RejectedExecutionException e) {
+            if (onRejected != null) {
+                onRejected.run();
+            }
+        }
+    }
+
+    private boolean isAccepting() {
+        return state == State.OPEN && target.isOpen();
     }
 
     private void offerAndDrain(ByteBuf data) {
-        // 对端已结束该会话，不应再有数据；关闭流程中的数据无法保证顺序，直接丢弃。
-        // 目标连接已关闭时同样丢弃：隧道线程可能在 channelInactive 释放缓冲区之后才懒创建出新缓冲区，
-        // 这里若入队，之后再没有人 release，数据会一直占住（池化直接）内存，还会给对端发无意义的 PAUSE
-        if (closed || closing || !target.isOpen()) {
+        if (!isAccepting()) {
             data.release();
             return;
         }
-        // 快路径：队列空且目标可写时直写。队列空意味着没有数据排在前面，且所有队列操作都在target.eventLoop()上，直写与走队列的顺序一致。
-        // 绕开队列同时避开了单条消息本身就超过水位线的情况——HTTP代理聚合后单条TYPE_DATA可达8MB，走队列会白发一对PAUSE/RESUME。
-        if (!paused && pending.isEmpty() && target.isWritable()) {
+        // 目标已恢复可写时先排空已有积压，避免可写状态下误判超限或先 PAUSE 再立刻 RESUME
+        flushPending();
+        if (!isAccepting()) {
+            data.release();
+            return;
+        }
+        // 快路径：队列空且目标可写时直写
+        if (pending.isEmpty() && target.isWritable()) {
             target.writeAndFlush(data);
+            updateBackpressure();
             return;
         }
         int size = data.readableBytes();
-        // 上限只约束已经积压的数据：单条消息不可拆分，队列空时无论多大都必须收下，否则一个超过上限的HTTP大包会关掉一条本来健康的连接。
-        if (!pending.isEmpty() && bytes + size > limit) {
-            // PAUSE 发出后仍会有一整条隧道管道（出站缓冲 + 两端内核缓冲）的在途数据到达，超过 capacity 属正常；
-            // 超过绝对上限说明对端没有遵守背压。这些字节已在 TCP 层向发送方 ACK 过，无法补发，以 RST 告知接收方传输失败。
-            logger.warn("Channel backlog exceeded hard limit of {} bytes, aborting channel, target: {}", limit, target);
+        // 绝对上限只约束已积压状态：单帧不可拆分，队列空时放行，避免极小 bufferLimit 下单帧误杀健康连接
+        if (!pending.isEmpty() && watermarks.exceedsLimit(bytes + size)) {
+            logger.warn("Channel backlog exceeded hard limit of {} bytes, aborting channel, target: {}", watermarks.limit(), target);
             data.release();
             abort();
             return;
         }
         pending.add(data);
         bytes += size;
-        if (!warned && bytes > capacity) {
-            warned = true;
-            logger.warn("Channel backlog {} bytes exceeded capacity {} bytes, peer is slow to honor backpressure, target: {}", bytes, capacity, target);
-        }
-        if (!paused && bytes >= highWater) {
-            paused = true;
-            onStateChange.accept(target, MessageType.TYPE_PAUSE);
-        }
         doDrain();
     }
 
     private void doDrain() {
-        if (closed) {
+        if (state == State.CLOSED) {
             return;
         }
+        flushPending();
+        if (state == State.CLOSED) {
+            return;
+        }
+        if (state == State.CLOSING) {
+            finishIfDrained();
+            return;
+        }
+        updateBackpressure();
+    }
+
+    private void flushPending() {
         boolean wrote = false;
         while (target.isWritable() && !pending.isEmpty()) {
             ByteBuf buf = pending.poll();
@@ -209,70 +186,60 @@ public final class ChannelBuffer {
         if (wrote) {
             target.flush();
         }
-        if (closing) {
-            // 对端已移除该会话，不再发送背压信号
-            finishIfDrained();
+    }
+
+    private void updateBackpressure() {
+        if (state != State.OPEN) {
             return;
         }
-        if (paused && bytes <= lowWater) {
-            paused = false;
-            onStateChange.accept(target, MessageType.TYPE_RESUME);
+        if (!warned && watermarks.exceedsCapacity(bytes)) {
+            warned = true;
+            logger.warn("Channel backlog {} bytes exceeded capacity {} bytes, peer is slow to honor backpressure, target: {}", bytes, watermarks.capacity(), target);
+        }
+        if (!paused && watermarks.reachesHighWater(bytes)) {
+            paused = true;
+            emit(MessageType.TYPE_PAUSE);
+        } else if (watermarks.reachesLowWater(bytes)) {
+            warned = false;
+            if (paused) {
+                paused = false;
+                emit(MessageType.TYPE_RESUME);
+            }
         }
     }
 
     private void doCloseAfterDrain() {
-        if (closed || closing || !target.isOpen()) {
+        if (!isAccepting()) {
             return;
         }
-        closing = true;
-        // 会话已从路由表移除，继续读取的数据无处可去（HTTP入口读到数据还会直接关连接），先停读
+        state = State.CLOSING;
+        // 会话已从路由表移除，后续入站数据不再转发给已关闭的后端会话，先停读
         target.config().setAutoRead(false);
-        lastRemaining = remaining();
-        long interval = Math.max(1L, drainTimeoutMillis / DRAIN_CHECKS);
-        try {
-            drainWatchdog = target.eventLoop().scheduleAtFixedRate(this::checkDrainProgress, interval, interval, TimeUnit.MILLISECONDS);
-        } catch (RejectedExecutionException ignored) {
-            // eventLoop关闭中，连接随之关闭
-        }
         doDrain();
+        long rem = remaining();
+        if (state != State.CLOSED && target.isOpen() && rem > 0) {
+            watchdog = startWatchdog(rem);
+        }
     }
 
     private void finishIfDrained() {
-        if (finishing || !pending.isEmpty()) {
+        if (state != State.CLOSING || !pending.isEmpty()) {
             return;
         }
-        finishing = true;
+        state = State.FINISHING;
         // 空写的 future 在此前所有写入刷出后才完成，挂 CLOSE 保证 FIN 在最后一个字节之后；直接 close() 会丢弃出站缓冲
         target.writeAndFlush(Unpooled.EMPTY_BUFFER).addListener(ChannelFutureListener.CLOSE);
     }
 
-    /**
-     * 停滞检测：剩余字节（队列 + 出站缓冲）有减少即视为有进展，连续一个超时周期无进展才放弃
-     */
-    private void checkDrainProgress() {
-        if (closed || !target.isOpen()) {
-            cancelWatchdog();
-            return;
-        }
-        long now = remaining();
-        if (now < lastRemaining) {
-            lastRemaining = now;
-            stalledChecks = 0;
-            return;
-        }
-        if (++stalledChecks < DRAIN_CHECKS) {
-            return;
-        }
-        logger.warn("Channel drain stalled for more than {}ms, discarding remaining {} bytes, target: {}", drainTimeoutMillis, now, target);
-        abort();
-    }
-
-    /**
-     * 数据已不完整：释放积压并以 RST 关闭目标连接
-     */
     private void abort() {
         doRelease();
         ChannelUtils.reset(target);
+    }
+
+    private void emit(MessageType type) {
+        if (onSignal != null) {
+            onSignal.accept(type);
+        }
     }
 
     private long remaining() {
@@ -280,21 +247,90 @@ public final class ChannelBuffer {
         return bytes + (outbound != null ? outbound.totalPendingWriteBytes() : 0);
     }
 
-    private void cancelWatchdog() {
-        if (drainWatchdog != null) {
-            drainWatchdog.cancel(false);
-            drainWatchdog = null;
+    private long doRelease() {
+        state = State.CLOSED;
+        if (watchdog != null) {
+            watchdog.cancel();
+            watchdog = null;
         }
-    }
-
-    private void doRelease() {
-        closed = true;
-        cancelWatchdog();
+        long discarded = bytes;
         ByteBuf buf;
         while ((buf = pending.poll()) != null) {
             buf.release();
         }
         bytes = 0;
         paused = false;
+        warned = false;
+        return discarded;
+    }
+
+    private DrainWatchdog startWatchdog(long initialRemaining) {
+        DrainWatchdog task = new DrainWatchdog(initialRemaining);
+        long interval = watermarks.drainCheckIntervalMillis(DRAIN_CHECKS);
+        try {
+            task.future = target.eventLoop().scheduleAtFixedRate(task::check, interval, interval, TimeUnit.MILLISECONDS);
+            return task;
+        } catch (RejectedExecutionException ignored) {
+            // eventLoop 关闭中，连接随之关闭
+            return null;
+        }
+    }
+
+    /**
+     * 排空关闭阶段的停滞检测任务，仅在 {@link #closeAfterDrain()} 仍有剩余字节时按需创建。
+     */
+    private final class DrainWatchdog {
+
+        private ScheduledFuture<?> future;
+
+        private long lastRemaining;
+
+        private int stalledChecks;
+
+        DrainWatchdog(long initialRemaining) {
+            this.lastRemaining = initialRemaining;
+        }
+
+        void check() {
+            if (state == State.CLOSED || !target.isOpen()) {
+                cancel();
+                return;
+            }
+            long now = remaining();
+            if (now <= 0 && state == State.FINISHING) {
+                cancel();
+                return;
+            }
+            if (now < lastRemaining) {
+                lastRemaining = now;
+                stalledChecks = 0;
+                return;
+            }
+            if (++stalledChecks < DRAIN_CHECKS) {
+                return;
+            }
+            logger.warn("Channel drain stalled for more than {}ms, discarding remaining {} bytes, target: {}", watermarks.drainTimeoutMillis(), now, target);
+            abort();
+        }
+
+        void cancel() {
+            future.cancel(false);
+        }
+
+        boolean isActive() {
+            return !future.isCancelled();
+        }
+    }
+
+    Watermarks watermarks() {
+        return watermarks;
+    }
+
+    boolean isWarned() {
+        return warned;
+    }
+
+    boolean isWatchdogActive() {
+        return watchdog != null && watchdog.isActive();
     }
 }

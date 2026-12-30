@@ -27,7 +27,7 @@ public class TunnelExecutor implements MessageExecutor {
     @Override
     public void execute(ChannelHandlerContext context, Message message) throws Exception {
         Meta meta = message.getMeta();
-        if (Objects.isNull(meta)) {
+        if (Objects.isNull(meta) || Objects.isNull(meta.getServerId())) {
             context.close();
             return;
         }
