@@ -1,8 +1,10 @@
 package cn.holmes.rpt.base.utils;
 
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.IoHandlerFactory;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.ServerChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.DatagramChannel;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioDatagramChannel;
@@ -11,7 +13,6 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.lang.reflect.Constructor;
 import java.util.function.IntFunction;
 
 /**
@@ -23,7 +24,7 @@ public final class TransportFactory {
 
     private static final Transport NIO = new Transport(
         "nio",
-        NioEventLoopGroup::new,
+        threads -> new MultiThreadIoEventLoopGroup(threads, NioIoHandler.newFactory()),
         NioServerSocketChannel.class,
         NioSocketChannel.class,
         NioDatagramChannel.class
@@ -63,10 +64,10 @@ public final class TransportFactory {
             if (!Boolean.TRUE.equals(Class.forName("io.netty.channel.epoll.Epoll").getMethod("isAvailable").invoke(null))) {
                 return NIO;
             }
-            Constructor<? extends EventLoopGroup> ctor = loadClass("io.netty.channel.epoll.EpollEventLoopGroup", EventLoopGroup.class).getConstructor(int.class);
+            IoHandlerFactory epollHandlerFactory = (IoHandlerFactory) Class.forName("io.netty.channel.epoll.EpollIoHandler").getMethod("newFactory").invoke(null);
             Transport epoll = new Transport(
                 "epoll",
-                threads -> instantiate(ctor, threads),
+                threads -> new MultiThreadIoEventLoopGroup(threads, epollHandlerFactory),
                 loadClass("io.netty.channel.epoll.EpollServerSocketChannel", ServerChannel.class),
                 loadClass("io.netty.channel.epoll.EpollSocketChannel", SocketChannel.class),
                 loadClass("io.netty.channel.epoll.EpollDatagramChannel", DatagramChannel.class)
@@ -82,31 +83,9 @@ public final class TransportFactory {
         return Class.forName(name).asSubclass(type);
     }
 
-    private static EventLoopGroup instantiate(Constructor<? extends EventLoopGroup> ctor, int threads) {
-        try {
-            return ctor.newInstance(threads);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to create EpollEventLoopGroup", e);
-        }
-    }
-
-    private static final class Transport {
-        final String name;
-        final IntFunction<EventLoopGroup> groupFactory;
-        final Class<? extends ServerChannel> serverChannelClass;
-        final Class<? extends SocketChannel> socketChannelClass;
-        final Class<? extends DatagramChannel> datagramChannelClass;
-
-        Transport(String name,
-                  IntFunction<EventLoopGroup> groupFactory,
-                  Class<? extends ServerChannel> serverChannelClass,
-                  Class<? extends SocketChannel> socketChannelClass,
-                  Class<? extends DatagramChannel> datagramChannelClass) {
-            this.name = name;
-            this.groupFactory = groupFactory;
-            this.serverChannelClass = serverChannelClass;
-            this.socketChannelClass = socketChannelClass;
-            this.datagramChannelClass = datagramChannelClass;
-        }
+    private record Transport(String name, IntFunction<EventLoopGroup> groupFactory,
+                             Class<? extends ServerChannel> serverChannelClass,
+                             Class<? extends SocketChannel> socketChannelClass,
+                             Class<? extends DatagramChannel> datagramChannelClass) {
     }
 }

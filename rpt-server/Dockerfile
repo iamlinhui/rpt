@@ -6,7 +6,7 @@
 #    Or expose specific ports:
 #    docker run -d -p 6167:6167 -p 6234:6234 -p 7476:7476 -p 4000-9999:4000-9999 -v /opt/rpt/conf:/home/rpt/conf --restart=always --name rpt-server rpt-server
 
-FROM eclipse-temurin:8-jre
+FROM eclipse-temurin:21-jre
 LABEL authors="lynn"
 
 ENV TIME_ZONE=PRC
@@ -27,5 +27,5 @@ ENV OPTION="-Dnetworkaddress.cache.ttl=600 \
             -Dfile.encoding=UTF-8 \
             -Xbootclasspath/a:./conf"
 
-ENTRYPOINT ["sh","-c","java -server -d64 $VIRTUAL $OPTION -jar rpt-server.jar"]
+ENTRYPOINT ["sh","-c","java -server $VIRTUAL $OPTION -jar rpt-server.jar"]
 

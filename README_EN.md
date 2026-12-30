@@ -127,8 +127,8 @@ rpt/
 
 | Component | Technology |
 |-----------|------------|
-| Server | Java 8+, Netty 4.1, Protostuff |
-| Java Client | Java 8+, Netty 4.1 |
+| Server | Java 21+, Netty 4.2, Protostuff |
+| Java Client | Java 21+, Netty 4.2 |
 | Go Client | Go 1.20+ |
 | Desktop Client | Wails (Go + Web frontend) |
 | Serialization | Protostuff |
@@ -160,9 +160,9 @@ rpt/
 | Component | Requirement |
 |-----------|-------------|
 | Public Server | A server with a public IP |
-| Java Client | JDK/JRE 8+ |
+| Java Client | JDK/JRE 21+ |
 | Go Client | No extra runtime required (standalone binary) |
-| Server | JDK/JRE 8+ |
+| Server | JDK/JRE 21+ |
 
 ### Step 1: Build
 
@@ -464,7 +464,7 @@ java -jar rpt-client-*.jar -c client.yml
 #### Start Script `start.sh`
 
 ```bash
-java -server -d64 -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 \
+java -server -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 \
      -Djava.security.egd=file:/dev/./urandom -Djava.awt.headless=true -Duser.timezone=Asia/Shanghai -Duser.country=CN \
      -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xbootclasspath/a:./conf \
      -jar rpt*.jar > /dev/null 2>&1 & echo $! > pid.file &
@@ -633,7 +633,7 @@ WantedBy=multi-user.target
     <name>rpt-client</name>
     <description>RPT Client - Reverse Proxy Tool</description>
     <executable>java</executable>
-    <arguments>-server -d64 -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 -Djava.security.egd=file:/dev/./urandom -Djava.awt.headless=true -Duser.timezone=Asia/Shanghai -Duser.country=CN -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xbootclasspath/a:./conf -jar rpt-client.jar</arguments>
+    <arguments>-server -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 -Djava.security.egd=file:/dev/./urandom -Djava.awt.headless=true -Duser.timezone=Asia/Shanghai -Duser.country=CN -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xbootclasspath/a:./conf -jar rpt-client.jar</arguments>
 </service>
 ```
 

@@ -3,7 +3,7 @@
 # 2. Build with: docker build -f Dockerfile -t rpt-client .
 # 3. Run with: docker run -d --network host -v /opt/rpt/conf:/home/rpt/conf --restart=always --name rpt-client rpt-client
 
-FROM eclipse-temurin:8-jre
+FROM eclipse-temurin:21-jre
 LABEL authors="lynn"
 
 ENV TIME_ZONE=PRC
@@ -24,4 +24,4 @@ ENV OPTION="-Dnetworkaddress.cache.ttl=600 \
             -Dfile.encoding=UTF-8 \
             -Xbootclasspath/a:./conf"
 
-ENTRYPOINT ["sh","-c","java -server -d64 $VIRTUAL $OPTION -jar rpt-client.jar"]
+ENTRYPOINT ["sh","-c","java -server $VIRTUAL $OPTION -jar rpt-client.jar"]

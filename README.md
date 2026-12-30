@@ -127,8 +127,8 @@ rpt/
 
 | 组件 | 技术 |
 |------|------|
-| 服务端 | Java 8+, Netty 4.1, Protostuff |
-| Java 客户端 | Java 8+, Netty 4.1 |
+| 服务端 | Java 21+, Netty 4.2, Protostuff |
+| Java 客户端 | Java 21+, Netty 4.2 |
 | Go 客户端 | Go 1.20+ |
 | 桌面客户端 | Wails (Go + Web前端) |
 | 序列化 | Protostuff |
@@ -160,9 +160,9 @@ rpt/
 | 组件 | 要求 |
 |------|------|
 | 公网服务器 | 一台具有公网 IP 的服务器 |
-| Java 客户端 | JDK/JRE 8+ |
+| Java 客户端 | JDK/JRE 21+ |
 | Go 客户端 | 无需额外运行环境 (独立二进制) |
-| 服务端 | JDK/JRE 8+ |
+| 服务端 | JDK/JRE 21+ |
 
 ### 第一步：编译构建
 
@@ -464,7 +464,7 @@ java -jar rpt-client-*.jar -c client.yml
 #### 启动脚本 `start.sh`
 
 ```bash
-java -server -d64 -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 \
+java -server -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 \
      -Djava.security.egd=file:/dev/./urandom -Djava.awt.headless=true -Duser.timezone=Asia/Shanghai -Duser.country=CN \
      -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xbootclasspath/a:./conf \
      -jar rpt*.jar > /dev/null 2>&1 & echo $! > pid.file &
@@ -633,7 +633,7 @@ WantedBy=multi-user.target
     <name>rpt-client</name>
     <description>RPT Client - Reverse Proxy Tool</description>
     <executable>java</executable>
-    <arguments>-server -d64 -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 -Djava.security.egd=file:/dev/./urandom -Djava.awt.headless=true -Duser.timezone=Asia/Shanghai -Duser.country=CN -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xbootclasspath/a:./conf -jar rpt-client.jar</arguments>
+    <arguments>-server -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dnetworkaddress.cache.ttl=600 -Djava.security.egd=file:/dev/./urandom -Djava.awt.headless=true -Duser.timezone=Asia/Shanghai -Duser.country=CN -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xbootclasspath/a:./conf -jar rpt-client.jar</arguments>
 </service>
 ```
 

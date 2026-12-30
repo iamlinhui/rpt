@@ -60,8 +60,8 @@ public class ConfigHolder {
 
     private static <T> T readConfig(String[] args, Class<T> clazz) {
         try {
-            Option build = Option.builder().option("c").longOpt("config").hasArg(true).desc("yaml config path").required(false).build();
-            DefaultParser parser = DefaultParser.builder().build();
+            Option build = Option.builder().option("c").longOpt("config").hasArg(true).desc("yaml config path").required(false).get();
+            DefaultParser parser = DefaultParser.builder().get();
             String configPath = parser.parse(new Options().addOption(build), args).getOptionValue("c");
             if (!StringUtils.hasText(configPath)) {
                 return null;
