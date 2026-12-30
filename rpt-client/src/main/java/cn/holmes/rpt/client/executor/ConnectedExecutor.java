@@ -108,7 +108,7 @@ public class ConnectedExecutor implements MessageExecutor {
         Bootstrap udpBootstrap = new Bootstrap();
         udpBootstrap.group(ensureEventLoopGroup()).channel(TransportFactory.datagramChannelClass())
             // 数据报读缓冲固定 64KB，避免 adaptive 收缩导致大包截断
-            .option(ChannelOption.RCVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(65535))
+            .option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(65535))
             .option(ChannelOption.SO_RCVBUF, 8 * 1024 * 1024)
             .option(ChannelOption.SO_SNDBUF, 8 * 1024 * 1024)
             .handler(new ChannelInitializer<DatagramChannel>() {

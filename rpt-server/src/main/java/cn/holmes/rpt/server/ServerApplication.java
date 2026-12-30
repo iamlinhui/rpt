@@ -4,7 +4,6 @@ import cn.holmes.rpt.base.bootstrap.Application;
 import cn.holmes.rpt.base.coder.MessageCodec;
 import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.config.ServerConfig;
-import cn.holmes.rpt.base.executor.MessageExecutor;
 import cn.holmes.rpt.base.executor.MessageExecutorFactory;
 import cn.holmes.rpt.base.handler.IdleCheckHandler;
 import cn.holmes.rpt.base.protocol.MessageType;
@@ -40,7 +39,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
     private final ServerBootstrap bootstrap = new ServerBootstrap();
     private final EventLoopGroup serverBossGroup = TransportFactory.newEventLoopGroup(1);
     private final EventLoopGroup serverWorkerGroup = TransportFactory.newEventLoopGroup();
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
 
     public static void main(String[] args) throws Exception {
         Application.run(args, new ServerApplication(), new HttpApplication(), new DashboardApplication());

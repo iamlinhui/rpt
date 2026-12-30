@@ -28,7 +28,7 @@ public class HttpApplication extends Application<ServerBootstrap> {
     private final ServerBootstrap httpBootstrap = new ServerBootstrap();
     private final EventLoopGroup serverBossGroup = TransportFactory.newEventLoopGroup(1);
     private final EventLoopGroup serverWorkerGroup = TransportFactory.newEventLoopGroup();
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
 
     @Override
     public Application<ServerBootstrap> build() throws IOException {

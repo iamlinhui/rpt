@@ -44,7 +44,7 @@ public class RegisterExecutor implements MessageExecutor {
 
     private final Logger logger = LoggerFactory.getLogger(RegisterExecutor.class);
 
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
 
     private EventLoopGroup remoteBossGroup;
 
@@ -357,7 +357,7 @@ public class RegisterExecutor implements MessageExecutor {
         Bootstrap udpBootstrap = new Bootstrap();
         udpBootstrap.group(remoteWorkerGroup).channel(TransportFactory.datagramChannelClass())
             // 数据报读缓冲固定 64KB：adaptive 在满载下翻倍/收缩会导致大包间歇性截断。
-            .option(ChannelOption.RCVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(MAX_DATAGRAM_SIZE)).option(ChannelOption.SO_RCVBUF, UDP_SOCKET_BUFFER_SIZE).option(ChannelOption.SO_SNDBUF, UDP_SOCKET_BUFFER_SIZE).handler(new ChannelInitializer<DatagramChannel>() {
+            .option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(MAX_DATAGRAM_SIZE)).option(ChannelOption.SO_RCVBUF, UDP_SOCKET_BUFFER_SIZE).option(ChannelOption.SO_SNDBUF, UDP_SOCKET_BUFFER_SIZE).handler(new ChannelInitializer<DatagramChannel>() {
                 @Override
                 protected void initChannel(DatagramChannel channel) {
                     channel.pipeline().addLast(new UdpHandler(serverChannel, remoteConfig, udpSessionQuota));
