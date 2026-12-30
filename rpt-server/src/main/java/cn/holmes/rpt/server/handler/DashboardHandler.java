@@ -4,6 +4,7 @@ import cn.holmes.rpt.base.config.ConfigHolder;
 import cn.holmes.rpt.base.config.ServerConfig;
 import cn.holmes.rpt.base.serialize.json.JacksonUtil;
 import cn.holmes.rpt.base.utils.Attributes.Server;
+import cn.holmes.rpt.base.utils.TransportFactory;
 import cn.holmes.rpt.server.cache.ServerChannelCache;
 import cn.holmes.rpt.server.cache.TrafficStatsCache;
 import cn.holmes.rpt.server.cache.TrafficStatsCache.ClientSnapshot;
@@ -163,6 +164,7 @@ public class DashboardHandler extends SimpleChannelInboundHandler<FullHttpReques
         Map<String, Object> server = new LinkedHashMap<>();
         server.put("uptimeMs", g.uptimeMs);
         server.put("uptimeText", formatDuration(g.uptimeMs));
+        server.put("transport", TransportFactory.isEpoll() ? "epoll" : "nio");
         server.put("serverPort", config != null ? config.getServerPort() : 0);
         server.put("httpPort", config != null ? config.getHttpPort() : 0);
         server.put("dashboardPort", config != null ? config.getDashboardPort() : 0);

@@ -403,6 +403,7 @@
         const bp = Number(s.backpressureEvents) || 0;
         const af = Number(s.authFailures) || 0;
         $('kpiHealth').innerHTML =
+            `<span>传输 ${(s.transport || 'nio').toUpperCase()}</span> · ` +
             `<span class="${cf ? 'warn' : ''}">建连失败 ${cf}</span> · ` +
             `<span class="${bp ? 'dn' : ''}">背压 ${bp}</span> · ` +
             `<span class="${af ? 'warn' : ''}">鉴权拒绝 ${af}</span>`;
