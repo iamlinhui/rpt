@@ -2,7 +2,7 @@
 
 > Windows 11 专业版(10.0.26200) · Intel Core i9-9980HK @ 2.40GHz ×16 · 31.9 GB RAM · 同机 loopback
 > 工具版本:`iperf3 3.1.3` · `vegeta v12.13.0` · `nginx 1.28.0` · `Java 1.8.0_331` · `Go 1.26.2 windows/amd64` · `Python 3.12.3`
-> 被测代码:RPT `v2.8.3`(commit `dc9e4e7` 架构/四协议链路重构 + 工作区 Netty `4.2.22.Final` `PooledByteBufAllocator` 与零跳即时背压修复;`netty-tcnative-boringssl-static 2.0.87.Final`)
+> 被测代码:RPT `v2.8.3`(commit `dc9e4e7` 架构/四协议链路重构 → commit `5ef85e7` Netty `4.2.22.Final` `PooledByteBufAllocator`、零跳即时背压与 `MessageEncoder` 零拷贝优化;`netty-tcnative-boringssl-static 2.0.87.Final`)
 > 方法学与 [BENCHMARK-2026-12-13.md](BENCHMARK-2026-12-13.md) 一致:TCP 每档 15s × 3 轮取中位数;UDP 单流 500M 10s × 3 轮取中位数、UDP 并发单轮(N 个独立 `iperf3` 实例,每流独立端口);新增 HTTP(`nginx` + `vegeta`)与 SOCKS5 并发压力及 Dashboard `/api/overview` 负载后会话回收校验。
 > JVM 参数固定 `-Xms512m -Xmx512m -XX:MaxDirectMemorySize=2g -XX:+UseG1GC`;RPT 水位默认(`highWater=256KB`、`lowWater=64KB`、`capacity=4MB`、`bufferLimit=0` → 32MB 硬上限);UDP socket 缓冲 8MB。
 
@@ -32,9 +32,11 @@
 | `dc9e4e7` | 4.2.22 (默认 `adaptive`,重构后) | 3785 | 2214 (-76%) | 1568 (-85%) | 同步拖垮 Go 客户端(P4 跌至 1846、P8/P12 超时失败) |
 | `dc9e4e7` + `pooled` | 4.2.22 (`-Dio.netty.allocator.type=pooled`) | 4287 | 9234 (+4.2×) | 8921 (+5.7×) | 立即恢复 |
 
+![Netty 4.2 分配器 A/B 对照](images/rpt283_1231_netty42_ab.svg)
+
 已落地的两项修复:
 
-1. **默认启用 `PooledByteBufAllocator`**:在 `Application.run(...)` 中当未显式指定 `io.netty.allocator.type` 时默认设为 `pooled`,并在 `ServerApplication`、`HttpApplication`、`DashboardApplication`、`ProxyPortBinder`、`ClientApplication`、`LocalConnector` 的 Bootstrap 上显式绑定 `PooledByteBufAllocator.DEFAULT`;同步消除 Netty 4.2 `RECVBUF_ALLOCATOR` 与 `RuleBasedIpFilter(true, ...)` 废弃告警。
+1. **默认启用 `PooledByteBufAllocator`**:在 `Application` 静态块中当未显式指定 `io.netty.allocator.type` 时默认设为 `pooled`,并在 `ServerApplication`、`HttpApplication`、`DashboardApplication`、`ProxyPortBinder`、`ClientApplication`、`LocalConnector` 的 Bootstrap 上统一绑定 `ByteBufAllocator.DEFAULT`(既保持默认 `pooled`,也支持 JVM 参数覆盖);同步消除 Netty 4.2 `RECVBUF_ALLOCATOR` 与 `RuleBasedIpFilter(true, ...)` 废弃告警。
 2. **零跳即时背压**:`ServerSession` 与 `ClientSession` 中的 `pause()`、`resume()`、`onTunnelWritabilityChanged()` 直接在 `tunnel.eventLoop()` 上以 `isCurrent()` 与活态 `PROXY`/`TUNNEL` 校验执行,避免异步投递到 `localChannel.eventLoop()` 导致 `setAutoRead(false)` 延迟触发 32MB 硬限中止。
 
 ---
@@ -58,6 +60,8 @@
 | 4 并发 P4 | **10013** (7954, +26%) | **8868** (7903, +12%)* | **8920** (10209) | **8988** (9879) |
 | 8 并发 P8 | **9021** (7730, +17%) | **9074** (8752, +4%)* | **8425** (10967) | **7128** (10208) |
 | 12 并发 P12 | **9023** (7953, +13%) | **8747** (7606, +15%) | **8998** (10617) | **9632** (10286) |
+
+![RPT 2.8.3 TCP 吞吐 tunnelCount 4 vs 8](images/rpt283_1231_tcp_4vs8.svg)
 
 各轮原始读数(Mbps):
 
@@ -96,6 +100,8 @@
 | 4 并发 (2 Gbps) | **7.95%** · 1985 Mbps (23.56%) | **3.96%** · 1985 Mbps (4.99%) | **0.96%** · 1984 Mbps (0.37%) | **0.02%** · 1985 Mbps (0.04%) |
 | 8 并发 (4 Gbps) | **31.22%** · 3988 Mbps (38.13%) | **27.04%** · 3988 Mbps (28.94%) | **29.85%** · 3944 Mbps (25.99%) | **5.28%** · 2871 Mbps (0.70%) |
 | 12 并发 (6 Gbps) | **59.36%** · 5969 Mbps (59.41%) | **59.12%** · 5910 Mbps (56.13%) | **27.15%** · 3900 Mbps (11.23%) | **14.47%** · 2882 Mbps (8.26%) |
+
+![RPT 2.8.3 UDP 丢包率 tunnelCount 4 vs 8](images/rpt283_1231_udp_4vs8.svg)
 
 单流 500M 各轮原始丢包率(%):Go t4 `0.00 / 0.97 / 0.09`、Go t8 `1.02 / 0.08 / 0.00`、Java t4 `1.87 / 0.03 / 0.09`、Java t8 `1.92 / 0.14 / 0.08`。
 
@@ -153,6 +159,8 @@
 | 12 并发 P12 | 9289 | **9668** | **+4.1%** | 8803 | **9390** | **+6.7%** |
 | 重试 / `aborting channel` | 3 / 3 | **1 / 1** | 均下降 | 3 / 0 | **1 / 0** | 下降 |
 
+![MessageEncoder 零拷贝同场 TCP A/B](images/rpt283_1231_zerocopy_ab.svg)
+
 各轮原始读数(Mbps):
 
 - **Java Before**:P1 `4174 / 4885 / 5023`,P4 `7161 / 9503 / 9387`,P8 `7058 / 9520 / 9273`,P12 `9289 / 8934 / 9951`
@@ -171,6 +179,8 @@
 | 单流 P1 | 3785 | **4087** (`3531 / 4643`) | **5080** (`4723 / 5437`) | **+24.3%** |
 | 4 并发 P4 | 2214 | **6098** (`7051 / 5145`, **2.75×**) | **9201** (`9602 / 8799`) | **+50.9%** |
 | 8 并发 P8 | 1568 | **4690** (`4824 / 4556`, **3.0×**) | **8439** (`7895 / 8984`) | **+79.9%** |
+
+![零拷贝后 Adaptive vs Pooled 同场复测](images/rpt283_1231_alloc_ab.svg)
 
 复测实证了两层根因:
 
@@ -192,23 +202,7 @@
 
 **后续建议**:
 
-1. **维持默认 `io.netty.allocator.type=pooled` 及 `ByteBufAllocator.DEFAULT`**(允许通过 JVM 参数覆盖以便回归对比),未来升级 Netty 小版本时持续使用 `bench-2.8.3.sh` 做 P4/P8 回归校验。
+1. **维持默认 `io.netty.allocator.type=pooled` 及 `ByteBufAllocator.DEFAULT`**(允许通过 JVM 参数覆盖以便回归对比),未来升级 Netty 小版本时持续做 P4/P8 TCP 并发回归校验。
 2. **沿用 12-13 报告建议**:高并发 UDP 场景推荐 `tunnelCount=8`(或将默认值提高到 8)。
 3. **排查 `tcp-go-t8` 控制连接偶发重试**:在同机 4/8 并发首个 `iperf3` 控制连接上出现偶发关闭/超时(retries=7),建议排查控制面握手竞争或 `tunnel/pool.go` 多隧道首包调度;同时持续优化 Go 客户端 12 并发 UDP 写路径锁竞争。
 4. **评估高带宽 `bufferLimit` 默认值**:Java 客户端在极端同机 30 Gbps 级突发下偶发触发 32MB `aborting channel`(共 3 次),可按需评估高带宽场景下 `bufferLimit` 配置或进一步提前触发 `autoRead=false`。
-
----
-
-## 七、复现方式与原始数据
-
-```bash
-# 运行基线、TCP 与 UDP 压测(Windows Git Bash)
-bash bench/scripts/win/bench-2.8.3.sh baseline
-bash bench/scripts/win/bench-2.8.3.sh tcp
-bash bench/scripts/win/bench-2.8.3.sh udp
-
-# 汇总结果
-python bench/scripts/lib/sum2.8.3.py bench/results/bench-2.8.3-2026-12-31
-```
-
-原始数据目录:[bench/results/bench-2.8.3-2026-12-31/](../bench/results/bench-2.8.3-2026-12-31/)(包含 `baseline/`、`tcp-go-t4/`、`tcp-go-t8/`、`tcp-java-t4/`、`tcp-java-t8/`、`udp-go-t4/`、`udp-go-t8/`、`udp-java-t4/`、`udp-java-t8/`、`http-socks/`)。

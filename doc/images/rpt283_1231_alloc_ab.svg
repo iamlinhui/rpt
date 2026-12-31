@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+<rect x="0" y="0" width="820" height="440" fill="#ffffff"/>
+<text x="78" y="30" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="18.5" font-weight="bold" fill="#1a1a1a">零拷贝后 Adaptive vs Pooled 同场复测 (Java t4, Mbps)</text>
+<text x="78" y="49" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11.5" fill="#777777">10s × 2 轮均值; 去除动态扩容后 adaptive 恢复 2.75×-3.0×, 但仍落后 pooled 34%-44%</text>
+<line x1="78" y1="374.0" x2="794" y2="374.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="378.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">0</text>
+<line x1="78" y1="294.5" x2="794" y2="294.5" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="298.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">3000</text>
+<line x1="78" y1="215.0" x2="794" y2="215.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="219.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">6000</text>
+<line x1="78" y1="135.5" x2="794" y2="135.5" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="139.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">9000</text>
+<line x1="78" y1="56.0" x2="794" y2="56.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="60.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">12000</text>
+<text x="26" y="215.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#444444" transform="rotate(-90 26 215.0)" text-anchor="middle">吞吐 Mbps</text>
+<line x1="78" y1="56" x2="78" y2="374" stroke="#999999" stroke-width="1"/>
+<text x="197.3" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">单流 P1</text>
+<rect x="118.4" y="273.7" width="49.8" height="100.3" fill="#e74c3c" rx="2"/>
+<text x="143.2" y="268.7" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">3785</text>
+<rect x="172.4" y="265.7" width="49.8" height="108.3" fill="#f39c12" rx="2"/>
+<text x="197.3" y="260.7" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">4087</text>
+<rect x="226.5" y="239.4" width="49.8" height="134.6" fill="#27ae60" rx="2"/>
+<text x="251.4" y="234.4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">5080</text>
+<text x="436.0" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">4 并发 P4</text>
+<rect x="357.0" y="315.3" width="49.8" height="58.7" fill="#e74c3c" rx="2"/>
+<text x="381.9" y="310.3" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">2214</text>
+<rect x="411.1" y="212.4" width="49.8" height="161.6" fill="#f39c12" rx="2"/>
+<text x="436.0" y="207.4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">6098</text>
+<rect x="465.2" y="130.2" width="49.8" height="243.8" fill="#27ae60" rx="2"/>
+<text x="490.1" y="125.2" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">9201</text>
+<text x="674.7" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">8 并发 P8</text>
+<rect x="595.7" y="332.4" width="49.8" height="41.6" fill="#e74c3c" rx="2"/>
+<text x="620.6" y="327.4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">1568</text>
+<rect x="649.8" y="249.7" width="49.8" height="124.3" fill="#f39c12" rx="2"/>
+<text x="674.7" y="244.7" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">4690</text>
+<rect x="703.9" y="150.4" width="49.8" height="223.6" fill="#27ae60" rx="2"/>
+<text x="728.8" y="145.4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10.5" fill="#333333" text-anchor="middle">8439</text>
+<rect x="78.0" y="414" width="12" height="12" fill="#e74c3c" rx="2"/>
+<text x="95.0" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">旧版 adaptive</text>
+<rect x="208.4" y="414" width="12" height="12" fill="#f39c12" rx="2"/>
+<text x="225.4" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">零拷贝 adaptive</text>
+<rect x="351.1" y="414" width="12" height="12" fill="#27ae60" rx="2"/>
+<text x="368.1" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">零拷贝 pooled</text>
+</svg>

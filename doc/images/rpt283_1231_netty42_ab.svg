@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+<rect x="0" y="0" width="820" height="440" fill="#ffffff"/>
+<text x="78" y="30" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="18.5" font-weight="bold" fill="#1a1a1a">Netty 4.2 分配器 A/B 对照 (Java t4, Mbps)</text>
+<text x="78" y="49" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11.5" fill="#777777">同机单轮 10s; 仅升级 Netty 4.2 默认 adaptive 即暴跌 76%-85%</text>
+<line x1="78" y1="374.0" x2="794" y2="374.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="378.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">0</text>
+<line x1="78" y1="294.5" x2="794" y2="294.5" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="298.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">3000</text>
+<line x1="78" y1="215.0" x2="794" y2="215.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="219.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">6000</text>
+<line x1="78" y1="135.5" x2="794" y2="135.5" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="139.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">9000</text>
+<line x1="78" y1="56.0" x2="794" y2="56.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="60.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">12000</text>
+<text x="26" y="215.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#444444" transform="rotate(-90 26 215.0)" text-anchor="middle">吞吐 Mbps</text>
+<line x1="78" y1="56" x2="78" y2="374" stroke="#999999" stroke-width="1"/>
+<text x="197.3" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">单流 P1</text>
+<rect x="117.8" y="258.1" width="37.3" height="115.9" fill="#27ae60" rx="2"/>
+<text x="136.5" y="253.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">4374</text>
+<rect x="158.4" y="278.1" width="37.3" height="95.9" fill="#e67e22" rx="2"/>
+<text x="177.0" y="273.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">3620</text>
+<rect x="199.0" y="273.7" width="37.3" height="100.3" fill="#e74c3c" rx="2"/>
+<text x="217.6" y="268.7" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">3785</text>
+<rect x="239.5" y="260.4" width="37.3" height="113.6" fill="#3498db" rx="2"/>
+<text x="258.2" y="255.4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">4287</text>
+<text x="436.0" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">4 并发 P4</text>
+<rect x="356.5" y="128.1" width="37.3" height="245.9" fill="#27ae60" rx="2"/>
+<text x="375.1" y="123.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9278</text>
+<rect x="397.0" y="318.6" width="37.3" height="55.4" fill="#e67e22" rx="2"/>
+<text x="415.7" y="313.6" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">2090</text>
+<rect x="437.6" y="315.3" width="37.3" height="58.7" fill="#e74c3c" rx="2"/>
+<text x="456.3" y="310.3" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">2214</text>
+<rect x="478.2" y="129.3" width="37.3" height="244.7" fill="#3498db" rx="2"/>
+<text x="496.9" y="124.3" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9234</text>
+<text x="674.7" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">8 并发 P8</text>
+<rect x="595.1" y="91.7" width="37.3" height="282.3" fill="#27ae60" rx="2"/>
+<text x="613.8" y="86.7" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">10653</text>
+<rect x="635.7" y="306.5" width="37.3" height="67.5" fill="#e67e22" rx="2"/>
+<text x="654.4" y="301.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">2547</text>
+<rect x="676.3" y="332.4" width="37.3" height="41.6" fill="#e74c3c" rx="2"/>
+<text x="695.0" y="327.4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">1568</text>
+<rect x="716.9" y="137.6" width="37.3" height="236.4" fill="#3498db" rx="2"/>
+<text x="735.5" y="132.6" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">8921</text>
+<rect x="78.0" y="414" width="12" height="12" fill="#27ae60" rx="2"/>
+<text x="95.0" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">4.1.132 pooled</text>
+<rect x="221.2" y="414" width="12" height="12" fill="#e67e22" rx="2"/>
+<text x="238.2" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">4.2.22 adaptive</text>
+<rect x="371.8" y="414" width="12" height="12" fill="#e74c3c" rx="2"/>
+<text x="388.8" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">dc9e4e7 adaptive</text>
+<rect x="529.8" y="414" width="12" height="12" fill="#3498db" rx="2"/>
+<text x="546.8" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">dc9e4e7 + pooled</text>
+</svg>

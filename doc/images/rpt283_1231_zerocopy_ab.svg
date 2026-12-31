@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+<rect x="0" y="0" width="820" height="440" fill="#ffffff"/>
+<text x="78" y="30" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="18.5" font-weight="bold" fill="#1a1a1a">MessageEncoder 零拷贝同场 TCP A/B (tunnelCount=4, Mbps)</text>
+<text x="78" y="49" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11.5" fill="#777777">同一台机同一时段先后各测 10s × 3 轮中位数; 重试均 3→1, Java abort 3→1</text>
+<line x1="78" y1="374.0" x2="794" y2="374.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="378.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">0</text>
+<line x1="78" y1="294.5" x2="794" y2="294.5" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="298.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">3000</text>
+<line x1="78" y1="215.0" x2="794" y2="215.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="219.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">6000</text>
+<line x1="78" y1="135.5" x2="794" y2="135.5" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="139.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">9000</text>
+<line x1="78" y1="56.0" x2="794" y2="56.0" stroke="#e8e8e8" stroke-width="1"/>
+<text x="70" y="60.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#666666" text-anchor="end">12000</text>
+<text x="26" y="215.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12.5" fill="#444444" transform="rotate(-90 26 215.0)" text-anchor="middle">吞吐 Mbps</text>
+<line x1="78" y1="56" x2="78" y2="374" stroke="#999999" stroke-width="1"/>
+<text x="167.5" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">单流 P1</text>
+<rect x="102.6" y="244.5" width="30.5" height="129.5" fill="#a5d6a7" rx="2"/>
+<text x="117.8" y="239.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">4885</text>
+<rect x="135.7" y="235.1" width="30.5" height="138.9" fill="#27ae60" rx="2"/>
+<text x="150.9" y="230.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">5242</text>
+<rect x="168.8" y="247.1" width="30.5" height="126.9" fill="#90caf9" rx="2"/>
+<text x="184.1" y="242.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">4787</text>
+<rect x="201.9" y="234.2" width="30.5" height="139.8" fill="#3498db" rx="2"/>
+<text x="217.2" y="229.2" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">5277</text>
+<text x="346.5" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">4 并发 P4</text>
+<rect x="281.6" y="125.2" width="30.5" height="248.8" fill="#a5d6a7" rx="2"/>
+<text x="296.8" y="120.2" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9387</text>
+<rect x="314.7" y="121.1" width="30.5" height="252.9" fill="#27ae60" rx="2"/>
+<text x="329.9" y="116.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9542</text>
+<rect x="347.8" y="125.6" width="30.5" height="248.4" fill="#90caf9" rx="2"/>
+<text x="363.1" y="120.6" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9373</text>
+<rect x="380.9" y="109.1" width="30.5" height="264.9" fill="#3498db" rx="2"/>
+<text x="396.2" y="104.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9995</text>
+<text x="525.5" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">8 并发 P8</text>
+<rect x="460.6" y="128.3" width="30.5" height="245.7" fill="#a5d6a7" rx="2"/>
+<text x="475.8" y="123.3" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9273</text>
+<rect x="493.7" y="129.0" width="30.5" height="245.0" fill="#27ae60" rx="2"/>
+<text x="508.9" y="124.0" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9247</text>
+<rect x="526.8" y="130.5" width="30.5" height="243.5" fill="#90caf9" rx="2"/>
+<text x="542.1" y="125.5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9188</text>
+<rect x="559.9" y="142.1" width="30.5" height="231.9" fill="#3498db" rx="2"/>
+<text x="575.2" y="137.1" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">8751</text>
+<text x="704.5" y="396" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13" fill="#333333" text-anchor="middle">12 并发 P12</text>
+<rect x="639.6" y="127.8" width="30.5" height="246.2" fill="#a5d6a7" rx="2"/>
+<text x="654.8" y="122.8" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9289</text>
+<rect x="672.7" y="117.8" width="30.5" height="256.2" fill="#27ae60" rx="2"/>
+<text x="687.9" y="112.8" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9668</text>
+<rect x="705.8" y="140.7" width="30.5" height="233.3" fill="#90caf9" rx="2"/>
+<text x="721.1" y="135.7" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">8803</text>
+<rect x="738.9" y="125.2" width="30.5" height="248.8" fill="#3498db" rx="2"/>
+<text x="754.2" y="120.2" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="9.5" fill="#333333" text-anchor="middle">9390</text>
+<rect x="78.0" y="414" width="12" height="12" fill="#a5d6a7" rx="2"/>
+<text x="95.0" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">Java Before</text>
+<rect x="198.8" y="414" width="12" height="12" fill="#27ae60" rx="2"/>
+<text x="215.8" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">Java After</text>
+<rect x="312.2" y="414" width="12" height="12" fill="#90caf9" rx="2"/>
+<text x="329.2" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">Go Before</text>
+<rect x="418.2" y="414" width="12" height="12" fill="#3498db" rx="2"/>
+<text x="435.2" y="424" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#333333">Go After</text>
+</svg>
