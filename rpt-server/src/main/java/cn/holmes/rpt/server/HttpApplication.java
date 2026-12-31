@@ -7,6 +7,7 @@ import cn.holmes.rpt.base.utils.TransportFactory;
 import cn.holmes.rpt.server.handler.RequestHandler;
 import cn.holmes.rpt.server.utils.IpCountryFilter;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
@@ -26,7 +27,7 @@ public class HttpApplication extends Application<ServerBootstrap> {
     private static final Logger logger = LoggerFactory.getLogger(HttpApplication.class);
 
     private final ServerBootstrap httpBootstrap = new ServerBootstrap();
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
     private EventLoopGroup serverBossGroup;
     private EventLoopGroup serverWorkerGroup;
 
@@ -37,7 +38,7 @@ public class HttpApplication extends Application<ServerBootstrap> {
         }
         serverBossGroup = TransportFactory.newEventLoopGroup(1);
         serverWorkerGroup = TransportFactory.newEventLoopGroup();
-        httpBootstrap.group(serverBossGroup, serverWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
+        httpBootstrap.group(serverBossGroup, serverWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).option(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT).childOption(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
 
             @Override
             public void initChannel(SocketChannel ch) {

@@ -19,7 +19,6 @@ import io.netty.util.AttributeKey;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 服务端单个代理会话：统一承载外部连接的会话标识、路由元数据、隧道绑定、双向转发、通道级缓冲区与背压状态。
@@ -189,26 +188,22 @@ public final class ServerSession {
     }
 
     public void pause() {
-        runOnEventLoop(() -> {
-            if (!localChannel.isActive() || !isCurrent()) {
-                return;
-            }
-            if (!paused) {
-                paused = true;
-                TrafficStatsCache.recordBackpressure();
-            }
-            localChannel.config().setAutoRead(false);
-        });
+        if (!localChannel.isActive() || !isCurrent()) {
+            return;
+        }
+        if (!paused) {
+            paused = true;
+            TrafficStatsCache.recordBackpressure();
+        }
+        localChannel.config().setAutoRead(false);
     }
 
     public void resume() {
-        runOnEventLoop(() -> {
-            if (!localChannel.isActive() || !isCurrent()) {
-                return;
-            }
-            paused = false;
-            resumeReadIfAllowed(localChannel.attr(Server.PROXY).get());
-        });
+        if (!localChannel.isActive() || !isCurrent()) {
+            return;
+        }
+        paused = false;
+        resumeReadIfAllowed(localChannel.attr(Server.PROXY).get());
     }
 
     public void resumeReadIfAllowed(Channel tunnel) {
@@ -218,23 +213,21 @@ public final class ServerSession {
     }
 
     /**
-     * 隧道可写性变化：切回外部连接 EventLoop 读取实时可写态，避免与 pause/resume/closeAfterDrain 竞态。
+     * 隧道可写性变化：在隧道 EventLoop 直接生效，避免排队延迟导致背压滞后。
      */
     public void onTunnelWritabilityChanged() {
-        runOnEventLoop(() -> {
-            if (!localChannel.isActive() || !isCurrent()) {
-                return;
-            }
-            Channel tunnel = localChannel.attr(Server.PROXY).get();
-            if (tunnel == null) {
-                return;
-            }
-            boolean writable = tunnel.isWritable();
-            if (writable && paused) {
-                return;
-            }
-            localChannel.config().setAutoRead(writable);
-        });
+        if (!localChannel.isActive() || !isCurrent()) {
+            return;
+        }
+        Channel tunnel = localChannel.attr(Server.PROXY).get();
+        if (tunnel == null) {
+            return;
+        }
+        boolean writable = tunnel.isWritable();
+        if (writable && paused) {
+            return;
+        }
+        localChannel.config().setAutoRead(writable);
     }
 
     private long release() {
@@ -270,18 +263,6 @@ public final class ServerSession {
 
     private boolean isCurrent() {
         return localChannel.attr(KEY).get() == this;
-    }
-
-    private void runOnEventLoop(Runnable task) {
-        if (localChannel.eventLoop().inEventLoop()) {
-            task.run();
-            return;
-        }
-        try {
-            localChannel.eventLoop().execute(task);
-        } catch (RejectedExecutionException ignored) {
-            // eventLoop 关闭中，连接随之关闭
-        }
     }
 
     private void signal(MessageType type) {

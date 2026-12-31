@@ -6,6 +6,7 @@ import cn.holmes.rpt.base.config.ServerConfig;
 import cn.holmes.rpt.base.utils.TransportFactory;
 import cn.holmes.rpt.server.handler.DashboardHandler;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
@@ -35,10 +36,7 @@ public class DashboardApplication extends Application<ServerBootstrap> {
         }
         bossGroup = TransportFactory.newEventLoopGroup(1);
         workerGroup = TransportFactory.newEventLoopGroup(2);
-        bootstrap.group(bossGroup, workerGroup).channel(TransportFactory.serverSocketChannelClass())
-                .childOption(ChannelOption.TCP_NODELAY, true)
-                .childOption(ChannelOption.SO_KEEPALIVE, true)
-                .childHandler(new ChannelInitializer<SocketChannel>() {
+        bootstrap.group(bossGroup, workerGroup).channel(TransportFactory.serverSocketChannelClass()).option(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT).childOption(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
             @Override
             protected void initChannel(SocketChannel ch) {
                 ch.pipeline().addLast(new HttpServerCodec());

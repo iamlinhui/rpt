@@ -5,6 +5,12 @@ import java.io.IOException;
 
 public abstract class Application<B> {
 
+    static {
+        if (System.getProperty("io.netty.allocator.type") == null) {
+            System.setProperty("io.netty.allocator.type", "pooled");
+        }
+    }
+
     public Application() {
         Runtime.getRuntime().addShutdownHook(new Thread(this::stop));
     }

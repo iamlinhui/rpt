@@ -15,7 +15,6 @@ import io.netty.util.AttributeKey;
 
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 客户端单个本地代理会话：统一承载本地连接的路由登记、双向转发、通道级缓冲区与背压状态。
@@ -176,63 +175,45 @@ public final class ClientSession {
     }
 
     public void pause() {
-        runOnEventLoop(() -> {
-            if (!localChannel.isActive() || !isCurrent()) {
-                return;
-            }
-            paused = true;
-            localChannel.config().setAutoRead(false);
-        });
+        if (!localChannel.isActive() || !isCurrent()) {
+            return;
+        }
+        paused = true;
+        localChannel.config().setAutoRead(false);
     }
 
     public void resume() {
-        runOnEventLoop(() -> {
-            if (!localChannel.isActive() || !isCurrent()) {
-                return;
-            }
-            paused = false;
-            // 通道级标记清除后，仅在隧道仍绑定且可写时恢复读取，避免顶掉隧道级背压或唤醒排空中的连接
-            Channel activeTunnel = localChannel.attr(Client.TUNNEL).get();
-            if (activeTunnel != null && activeTunnel.isWritable()) {
-                localChannel.config().setAutoRead(true);
-            }
-        });
+        if (!localChannel.isActive() || !isCurrent()) {
+            return;
+        }
+        paused = false;
+        // 通道级标记清除后，仅在隧道仍绑定且可写时恢复读取，避免顶掉隧道级背压或唤醒排空中的连接
+        Channel activeTunnel = localChannel.attr(Client.TUNNEL).get();
+        if (activeTunnel != null && activeTunnel.isWritable()) {
+            localChannel.config().setAutoRead(true);
+        }
     }
 
     /**
-     * 隧道可写性变化：切回本地连接 EventLoop 读取实时可写态，避免与 pause/resume/closeAfterDrain 竞态。
+     * 隧道可写性变化：在隧道 EventLoop 直接生效，避免排队延迟导致背压滞后。
      */
     public void onTunnelWritabilityChanged() {
-        runOnEventLoop(() -> {
-            if (!localChannel.isActive() || !isCurrent()) {
-                return;
-            }
-            Channel activeTunnel = localChannel.attr(Client.TUNNEL).get();
-            if (activeTunnel == null) {
-                return;
-            }
-            boolean writable = activeTunnel.isWritable();
-            if (writable && paused) {
-                return;
-            }
-            localChannel.config().setAutoRead(writable);
-        });
+        if (!localChannel.isActive() || !isCurrent()) {
+            return;
+        }
+        Channel activeTunnel = localChannel.attr(Client.TUNNEL).get();
+        if (activeTunnel == null) {
+            return;
+        }
+        boolean writable = activeTunnel.isWritable();
+        if (writable && paused) {
+            return;
+        }
+        localChannel.config().setAutoRead(writable);
     }
 
     private boolean isCurrent() {
         return localChannel.attr(KEY).get() == this;
-    }
-
-    private void runOnEventLoop(Runnable task) {
-        if (localChannel.eventLoop().inEventLoop()) {
-            task.run();
-            return;
-        }
-        try {
-            localChannel.eventLoop().execute(task);
-        } catch (RejectedExecutionException ignored) {
-            // eventLoop 关闭中，连接随之关闭
-        }
     }
 
     private void rollback(Map<String, Channel> channelMap, Set<String> streamSet, String channelId) {

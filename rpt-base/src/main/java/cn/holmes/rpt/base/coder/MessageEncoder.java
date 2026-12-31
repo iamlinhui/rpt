@@ -8,31 +8,64 @@ import cn.holmes.rpt.base.serialize.api.SerializationType;
 import cn.holmes.rpt.base.utils.Attributes;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.MessageToByteEncoder;
+import io.netty.handler.codec.MessageToMessageEncoder;
 import io.netty.util.internal.EmptyArrays;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
- * messageLength|messageType|serializerType|metaLength|meta|data
+ * length|messageType|serializerType|metaLength|meta|data
  */
-public class MessageEncoder extends MessageToByteEncoder<Message> {
+public class MessageEncoder extends MessageToMessageEncoder<Message> {
 
+    private static final int SMALL_PAYLOAD_THRESHOLD = 512;
     private static final SerializerDispatcher SERIALIZER_DISPATCHER = new SerializerDispatcher();
 
     @Override
-    protected void encode(ChannelHandlerContext channelHandlerContext, Message message, ByteBuf out) throws Exception {
-        SerializationType serializationType = Optional.ofNullable(channelHandlerContext.channel().attr(Attributes.SERIALIZATION_TYPE).get()).orElse(message.getSerialization());
+    protected void encode(ChannelHandlerContext ctx, Message message, List<Object> out) throws Exception {
+        SerializationType serializationType = Optional.ofNullable(ctx.channel().attr(Attributes.SERIALIZATION_TYPE).get()).orElse(message.getSerialization());
         MessageType type = message.getType();
-        out.writeInt(type.getCode());
-        out.writeInt(serializationType.getCode());
         Meta meta = message.getMeta();
-        byte[] metaByte = meta == null ? EmptyArrays.EMPTY_BYTES : SERIALIZER_DISPATCHER.serialize(serializationType, meta);
-        out.writeInt(metaByte.length);
-        out.writeBytes(metaByte);
+        byte[] metaBytes = meta == null ? EmptyArrays.EMPTY_BYTES : SERIALIZER_DISPATCHER.serialize(serializationType, meta);
 
-        if (message.hasDataBuf()) {
-            out.writeBytes(message.getDataBuf());
+        boolean hasData = message.hasDataBuf();
+        ByteBuf dataBuf = hasData ? message.getDataBuf() : null;
+        int dataLen = hasData ? dataBuf.readableBytes() : 0;
+        int bodyLen = 12 + metaBytes.length + dataLen;
+        int headerLen = 4 + 12 + metaBytes.length;
+
+        if (dataLen <= SMALL_PAYLOAD_THRESHOLD) {
+            ByteBuf frame = ctx.alloc().ioBuffer(headerLen + dataLen);
+            try {
+                frame.writeInt(bodyLen);
+                frame.writeInt(type.getCode());
+                frame.writeInt(serializationType.getCode());
+                frame.writeInt(metaBytes.length);
+                frame.writeBytes(metaBytes);
+                if (dataLen > 0) {
+                    frame.writeBytes(dataBuf);
+                }
+            } catch (Throwable t) {
+                frame.release();
+                throw t;
+            }
+            out.add(frame);
+            return;
         }
+
+        ByteBuf header = ctx.alloc().ioBuffer(headerLen);
+        try {
+            header.writeInt(bodyLen);
+            header.writeInt(type.getCode());
+            header.writeInt(serializationType.getCode());
+            header.writeInt(metaBytes.length);
+            header.writeBytes(metaBytes);
+        } catch (Throwable t) {
+            header.release();
+            throw t;
+        }
+        out.add(header);
+        out.add(dataBuf.retain());
     }
 }

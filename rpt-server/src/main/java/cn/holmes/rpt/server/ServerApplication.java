@@ -11,13 +11,13 @@ import cn.holmes.rpt.server.handler.ServerHandler;
 import cn.holmes.rpt.server.transport.ProxyPortBinder;
 import cn.holmes.rpt.server.utils.IpCountryFilter;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
-import io.netty.handler.codec.LengthFieldPrepender;
 import io.netty.handler.ipfilter.RuleBasedIpFilter;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
@@ -37,7 +37,7 @@ public class ServerApplication extends Application<ServerBootstrap> {
     private final ServerBootstrap bootstrap = new ServerBootstrap();
     private final EventLoopGroup serverBossGroup = TransportFactory.newEventLoopGroup(1);
     private final EventLoopGroup serverWorkerGroup = TransportFactory.newEventLoopGroup();
-    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ruleBasedIpFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
 
     public static void main(String[] args) throws Exception {
         Application.run(args, new ServerApplication(), new HttpApplication(), new DashboardApplication());
@@ -52,7 +52,8 @@ public class ServerApplication extends Application<ServerBootstrap> {
     @Override
     public Application<ServerBootstrap> build() throws IOException {
         SslContext sslContext = buildServerSslContext();
-        bootstrap.group(serverBossGroup, serverWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
+        logger.info("Netty ByteBufAllocator: {}", ByteBufAllocator.DEFAULT.getClass().getSimpleName());
+        bootstrap.group(serverBossGroup, serverWorkerGroup).channel(TransportFactory.serverSocketChannelClass()).option(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT).childOption(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT).childOption(ChannelOption.TCP_NODELAY, true).childOption(ChannelOption.SO_KEEPALIVE, true).childHandler(new ChannelInitializer<SocketChannel>() {
 
             @Override
             public void initChannel(SocketChannel ch) throws Exception {
@@ -62,7 +63,6 @@ public class ServerApplication extends Application<ServerBootstrap> {
                 ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));
                 // 固定帧长解码器
                 ch.pipeline().addLast(new LengthFieldBasedFrameDecoder(16 * 1024 * 1024, 0, 4, 0, 4));
-                ch.pipeline().addLast(new LengthFieldPrepender(4));
                 // 自定义协议编解码器
                 ch.pipeline().addLast(new MessageCodec());
                 ch.pipeline().addLast(new IdleCheckHandler(60, 40, 0));

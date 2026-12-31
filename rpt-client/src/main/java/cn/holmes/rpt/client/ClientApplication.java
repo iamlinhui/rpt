@@ -15,13 +15,13 @@ import cn.holmes.rpt.client.cache.TunnelPool;
 import cn.holmes.rpt.client.handler.ClientHandler;
 import cn.holmes.rpt.client.transport.LocalConnector;
 import io.netty.bootstrap.Bootstrap;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
-import io.netty.handler.codec.LengthFieldPrepender;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.SslProvider;
@@ -55,13 +55,13 @@ public class ClientApplication extends Application<Bootstrap> {
     @Override
     public Application<Bootstrap> build() throws IOException {
         SslContext sslContext = buildSslContext();
-        bootstrap.group(clientWorkerGroup).channel(TransportFactory.socketChannelClass()).option(ChannelOption.TCP_NODELAY, true).option(ChannelOption.SO_KEEPALIVE, true).handler(new ChannelInitializer<SocketChannel>() {
+        logger.info("Netty ByteBufAllocator: {}", ByteBufAllocator.DEFAULT.getClass().getSimpleName());
+        bootstrap.group(clientWorkerGroup).channel(TransportFactory.socketChannelClass()).option(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT).option(ChannelOption.TCP_NODELAY, true).option(ChannelOption.SO_KEEPALIVE, true).handler(new ChannelInitializer<SocketChannel>() {
             @Override
             public void initChannel(SocketChannel ch) throws Exception {
                 ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));
                 //固定帧长解码器
                 ch.pipeline().addLast(new LengthFieldBasedFrameDecoder(16 * 1024 * 1024, 0, 4, 0, 4));
-                ch.pipeline().addLast(new LengthFieldPrepender(4));
                 //自定义协议编解码器
                 ch.pipeline().addLast(new MessageCodec());
                 ch.pipeline().addLast(new IdleCheckHandler(60, 30, 0));

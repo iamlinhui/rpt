@@ -8,13 +8,8 @@ import cn.holmes.rpt.server.session.UdpSessionQuota;
 import cn.holmes.rpt.server.utils.IpCountryFilter;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
-import io.netty.channel.Channel;
-import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelInitializer;
-import io.netty.channel.ChannelOption;
-import io.netty.channel.ChannelPipeline;
-import io.netty.channel.EventLoopGroup;
-import io.netty.channel.FixedRecvByteBufAllocator;
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.channel.*;
 import io.netty.channel.socket.DatagramChannel;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.ipfilter.RuleBasedIpFilter;
@@ -32,7 +27,7 @@ public final class ProxyPortBinder {
 
     private static final ProxyPortBinder INSTANCE = new ProxyPortBinder();
 
-    private final RuleBasedIpFilter ipFilter = new RuleBasedIpFilter(IpCountryFilter.getInstance());
+    private final RuleBasedIpFilter ipFilter = new RuleBasedIpFilter(true, IpCountryFilter.getInstance());
 
     private final UdpSessionQuota udpSessionQuota = new UdpSessionQuota();
 
@@ -102,21 +97,23 @@ public final class ProxyPortBinder {
         private final ServerBootstrap tcpTemplate = new ServerBootstrap()
             .group(bossGroup, workerGroup)
             .channel(TransportFactory.serverSocketChannelClass())
+            .option(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT)
             .option(ChannelOption.SO_REUSEADDR, true)
+            .childOption(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT)
             .childOption(ChannelOption.TCP_NODELAY, true)
             .childOption(ChannelOption.SO_KEEPALIVE, true);
 
         private final Bootstrap udpTemplate = new Bootstrap()
             .group(workerGroup)
             .channel(TransportFactory.datagramChannelClass())
+            .option(ChannelOption.ALLOCATOR, ByteBufAllocator.DEFAULT)
             // 数据报读缓冲固定 64KB：adaptive 在满载下翻倍/收缩会导致大包间歇性截断。
-            .option(ChannelOption.RCVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(MAX_DATAGRAM_SIZE))
+            .option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(MAX_DATAGRAM_SIZE))
             .option(ChannelOption.SO_RCVBUF, UDP_SOCKET_BUFFER_SIZE)
             .option(ChannelOption.SO_SNDBUF, UDP_SOCKET_BUFFER_SIZE);
 
         private boolean isShuttingDown() {
-            return bossGroup.isShuttingDown() || bossGroup.isShutdown()
-                || workerGroup.isShuttingDown() || workerGroup.isShutdown();
+            return bossGroup.isShuttingDown() || bossGroup.isShutdown() || workerGroup.isShuttingDown() || workerGroup.isShutdown();
         }
 
         private void shutdown() {
