@@ -4,6 +4,11 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.ServerChannel;
+import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.EpollDatagramChannel;
+import io.netty.channel.epoll.EpollIoHandler;
+import io.netty.channel.epoll.EpollServerSocketChannel;
+import io.netty.channel.epoll.EpollSocketChannel;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.DatagramChannel;
 import io.netty.channel.socket.SocketChannel;
@@ -13,18 +18,15 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.function.IntFunction;
-
 /**
- * 传输层工厂：在 Linux 环境下若存在 netty-transport-native-epoll 且可用则启用 Epoll，否则回退 NIO。
+ * 传输层工厂：在 Linux 环境下若 Epoll 可用则启用 Epoll，否则回退 NIO。
  */
 public final class TransportFactory {
 
     private static final Logger logger = LoggerFactory.getLogger(TransportFactory.class);
 
     private static final Transport NIO = new Transport(
-        "nio",
-        threads -> new MultiThreadIoEventLoopGroup(threads, NioIoHandler.newFactory()),
+        NioIoHandler.newFactory(),
         NioServerSocketChannel.class,
         NioSocketChannel.class,
         NioDatagramChannel.class
@@ -44,7 +46,7 @@ public final class TransportFactory {
     }
 
     public static EventLoopGroup newEventLoopGroup(int threads) {
-        return ACTIVE.groupFactory.apply(threads);
+        return new MultiThreadIoEventLoopGroup(threads, ACTIVE.handlerFactory);
     }
 
     public static Class<? extends ServerChannel> serverSocketChannelClass() {
@@ -61,42 +63,32 @@ public final class TransportFactory {
 
     private static Transport detectTransport() {
         try {
-            if (!Boolean.TRUE.equals(Class.forName("io.netty.channel.epoll.Epoll").getMethod("isAvailable").invoke(null))) {
-                return NIO;
+            if (Epoll.isAvailable()) {
+                logger.info("[transport] native epoll transport enabled");
+                return new Transport(
+                    EpollIoHandler.newFactory(),
+                    EpollServerSocketChannel.class,
+                    EpollSocketChannel.class,
+                    EpollDatagramChannel.class
+                );
             }
-            IoHandlerFactory epollHandlerFactory = (IoHandlerFactory) Class.forName("io.netty.channel.epoll.EpollIoHandler").getMethod("newFactory").invoke(null);
-            Transport epoll = new Transport(
-                "epoll",
-                threads -> new MultiThreadIoEventLoopGroup(threads, epollHandlerFactory),
-                loadClass("io.netty.channel.epoll.EpollServerSocketChannel", ServerChannel.class),
-                loadClass("io.netty.channel.epoll.EpollSocketChannel", SocketChannel.class),
-                loadClass("io.netty.channel.epoll.EpollDatagramChannel", DatagramChannel.class)
-            );
-            logger.info("[transport] native {} transport enabled", epoll.name);
-            return epoll;
         } catch (Throwable ignored) {
-            return NIO;
+            // 非 Linux 环境或本地库加载失败时回退 NIO
         }
-    }
-
-    private static <T> Class<? extends T> loadClass(String name, Class<T> type) throws ClassNotFoundException {
-        return Class.forName(name).asSubclass(type);
+        return NIO;
     }
 
     private static final class Transport {
-        final String name;
-        final IntFunction<EventLoopGroup> groupFactory;
+        final IoHandlerFactory handlerFactory;
         final Class<? extends ServerChannel> serverChannelClass;
         final Class<? extends SocketChannel> socketChannelClass;
         final Class<? extends DatagramChannel> datagramChannelClass;
 
-        Transport(String name,
-                  IntFunction<EventLoopGroup> groupFactory,
+        Transport(IoHandlerFactory handlerFactory,
                   Class<? extends ServerChannel> serverChannelClass,
                   Class<? extends SocketChannel> socketChannelClass,
                   Class<? extends DatagramChannel> datagramChannelClass) {
-            this.name = name;
-            this.groupFactory = groupFactory;
+            this.handlerFactory = handlerFactory;
             this.serverChannelClass = serverChannelClass;
             this.socketChannelClass = socketChannelClass;
             this.datagramChannelClass = datagramChannelClass;
